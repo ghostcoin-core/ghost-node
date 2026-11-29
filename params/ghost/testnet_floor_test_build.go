@@ -19,13 +19,16 @@
 package ghost
 
 // SetTestNetMinDifficultyForTests lowers the public test network's difficulty
-// floor, so a test can mine a long test-network chain with real RandomX seals
-// in seconds. The genesis is unchanged: its difficulty is the start
-// difficulty, and ASERT is at the floor on a chain started long after the
-// genesis time. Release builds do not have this function.
+// floor and ASERT anchor difficulty, so a test can mine a long test-network
+// chain with real RandomX seals in seconds even right after a genesis
+// timestamp refresh. The genesis block itself is unchanged: its header keeps
+// TestNetStartDifficulty. Release builds do not have this function.
 func SetTestNetMinDifficultyForTests(d int64) {
 	if d < 1 {
 		panic("test network difficulty floor below 1")
 	}
 	testNetMinDifficulty = d
+	if d < testNetStartDifficulty {
+		testNetStartDifficulty = d
+	}
 }

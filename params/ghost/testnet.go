@@ -61,9 +61,14 @@ const (
 	TestNetMinDifficulty = 1 << 12
 )
 
-// testNetMinDifficulty is the floor TestNetParams gives. It is always
-// TestNetMinDifficulty in a release build; only a test build can lower it.
-var testNetMinDifficulty int64 = TestNetMinDifficulty
+// testNetStartDifficulty and testNetMinDifficulty are the start and minimum
+// difficulties TestNetParams gives. They are always TestNetStartDifficulty
+// and TestNetMinDifficulty in a release build; only a test build can lower
+// them.
+var (
+	testNetStartDifficulty int64 = TestNetStartDifficulty
+	testNetMinDifficulty   int64 = TestNetMinDifficulty
+)
 
 // TestNetGenesisHash is the hash of the public test network's first block.
 var TestNetGenesisHash = common.HexToHash("0x55e21eefc811cd2a463619c39284ded25eec129124ce02a6326f864bcc3e03eb")
@@ -86,7 +91,7 @@ func TestNetParams() ghostrules.Params {
 	return ghostrules.Params{
 		BlockTime:       launch.BlockTime,
 		HalfLife:        launch.HalfLife,
-		StartDifficulty: big.NewInt(TestNetStartDifficulty),
+		StartDifficulty: big.NewInt(testNetStartDifficulty),
 		MinDifficulty:   big.NewInt(testNetMinDifficulty),
 		FutureDrift:     launch.FutureDrift,
 		FirstReward:     launch.FirstReward,
@@ -105,7 +110,7 @@ func TestNetGenesis() *genesisT.Genesis {
 		Timestamp:  TestNetTimestamp,
 		ExtraData:  []byte(TestNetExtraData),
 		GasLimit:   InternalNetGasLimit,
-		Difficulty: TestNetParams().StartDifficulty,
+		Difficulty: big.NewInt(TestNetStartDifficulty),
 		BaseFee:    big.NewInt(vars.InitialBaseFee),
 		Alloc:      genesisT.GenesisAlloc{},
 	}
