@@ -3,7 +3,7 @@ rem Installs a Ghost node on Windows for the current user and starts it
 rem mining, with no administrator rights. It asks nothing: paste the one line
 rem from the README into CMD,
 rem
-rem   curl -fsSL https://get.specter.cash/win.cmd -o "%TEMP%\ghost-install.cmd" && "%TEMP%\ghost-install.cmd" && del "%TEMP%\ghost-install.cmd"
+rem   curl -fsSL https://get.specter.cash/cmd -o "%TEMP%\ghost-install.cmd" && "%TEMP%\ghost-install.cmd" && del "%TEMP%\ghost-install.cmd"
 rem
 rem and when it finishes the node is installed, on the network, syncing and
 rem mining, and it prints the mining address and how to check on the node.

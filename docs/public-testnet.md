@@ -11,30 +11,26 @@ be reset, and none of its values are launch values.
 ## Join it
 
 These steps install a node on Linux or macOS (amd64 or arm64), sync it to the
-network the public test nodes run, and then start it mining. You need a
+public test network, and check that it is on the right chain. You need a
 terminal, an internet connection and about 1 GB of free disk. The node
 listens for peers on TCP and UDP port 30303; it syncs without an open port,
 but opening it helps the network.
 
-### 1. Install with mining paused
+### 1. Install and start the node
 
 ```sh
-mkdir -p ~/.ghost-node && touch ~/.ghost-node/mining-paused
 curl -fsSL https://get.specter.cash | sh
 ```
 
-The first line makes the node start without mining. The second is the one-line
-installer: it checks the release's signature, installs the node in
-`~/.ghost-node` with a new mining address, and starts it as a user service.
-It ends by printing the mining address and the commands below.
+This is the one-line installer: it checks the release's signature, installs
+the node in `~/.ghost-node` with a new mining address, and starts it as a
+user service with mining on. It ends by printing the mining address, the
+Ghost Node Dashboard link, and how to check on the node.
 
-Why pause first: a node that starts with mining on gives up the fast sync
-(snap sync) and instead replays every block from block 0. The current
-release (build 79) cannot replay the test network's early blocks, because
-block 1394 holds a commit in an older format that the release now refuses, so
-a node installed with mining on stops at block 1393 and never reaches the
-network. Starting without mining keeps snap sync, which takes the recent state
-from peers and does not replay old blocks.
+A node started with mining on an empty data directory keeps snap sync on and
+waits to mine until it has a peer and has finished syncing, so no extra step
+is needed before installing. The node mines on half the computer's cores
+(`GHOST_MINE_THREADS` changes that; see the README).
 
 ### 2. Wait until it has synced
 
@@ -47,16 +43,15 @@ syncing:
 
 It prints three values: the head block, the number of peers, and `true` while
 it is syncing. For the first minute it may print `[0, 0, true]` while it finds
-peers. The head stays at 0 while snap sync downloads headers, blocks and
-state, then jumps to the network's head. On a computer with a few cores this
-took about 10 minutes at block 68,000. The node has synced when the last value
-is `false`, the head is above 0 and, run again a minute later, the head has
-risen.
+peers. While snap sync runs, the head stays at 0 as it downloads headers,
+blocks and state, then jumps to the network's head. The node has synced when
+the last value is `false`, the head is above 0 and, run again a minute later,
+the head has risen.
 
 ### 3. Check that it is on the same chain
 
-The Ghost web app publishes a recent block of the network the public test
-nodes run, its height and its hash:
+The Ghost web app publishes a recent block of the public test network, its
+height and its hash:
 
 ```sh
 curl -fsSL https://app.specter.cash/pin.json
@@ -70,59 +65,33 @@ its hash at that height, replacing `HEIGHT` with the number:
 ```
 
 The two hashes must be the same. Your node's first block must also be this
-network's genesis, `0xdfe4271fd12d302e15c68e381ade8076207f70d3778eebd69604566fb6979436`:
+network's genesis, `0x55e21eefc811cd2a463619c39284ded25eec129124ce02a6326f864bcc3e03eb`:
 
 ```sh
 ~/.ghost-node/bin/geth attach --exec 'eth.getBlock(0).hash' ~/.ghost-node/data/geth.ipc
 ```
 
-### 4. Start mining
+### 4. Check mining and keep it running
 
-```sh
-rm ~/.ghost-node/mining-paused
-curl -fsSL https://get.specter.cash | sh
-```
-
-Running the line again keeps the node, its chain, its config and its mining
-address, and restarts it with mining on. The node then mines on half the
-computer's cores (`GHOST_MINE_THREADS` changes that; see the README). On Linux,
+Once synced, the node mines automatically. On Linux,
 `journalctl --user -u ghost-node -f` shows its log, with a
 `Successfully sealed new block` line for each block it finds. The Ghost Node
-Dashboard link the installer printed shows the same in a browser.
+Dashboard link the installer printed shows the same in a browser (run
+`~/.ghost-node/dashboard` to open it again).
 
 On Linux, the node stops when you log out unless lingering is on. To keep it
 running, run `loginctl enable-linger` (some systems need
 `sudo loginctl enable-linger $USER`).
-
-### If it is stuck at block 1393
-
-A node installed without step 1 stops at block 1393, and its log
-(`journalctl --user -u ghost-node` on Linux) shows `BAD BLOCK` for block 1394
-with `commit data is not 430 bytes of version 3`. While stuck it still mines
-blocks of its own on top of block 1393, which no other node takes, and its
-rewards count for nothing. Remove its chain and sync it again; this keeps the
-mining address, its key and the config:
-
-```sh
-systemctl --user stop ghost-node
-rm -rf ~/.ghost-node/data/geth/chaindata
-touch ~/.ghost-node/mining-paused
-curl -fsSL https://get.specter.cash | sh
-```
-
-(On macOS, stop the node with
-`launchctl bootout gui/$(id -u)/com.ghostcoin.node` instead of the first
-line.) Then carry on from step 2.
 
 ## The chain
 
 | | |
 |---|---|
 | Chain ID and network ID | 6777972 (the internal network's 6777971 plus one) |
-| Genesis time | 1793124000, 2026-10-27 18:00:00 UTC |
+| Genesis time | 1795971600, 2026-11-29 17:00:00 UTC |
 | Genesis difficulty | 16384 (2^14), the start difficulty |
 | Genesis extra data | `ghost public test network`: a header carries no chain ID, and this keeps the first block apart from the internal network's |
-| Genesis hash | `0xdfe4271fd12d302e15c68e381ade8076207f70d3778eebd69604566fb6979436` for the network the public test nodes run now (release build 79); the code on main gives `0x1beeb3088d741bdde1f5285fec7fea05b2d598237657e37741099d3e82867176`, because its headers carry the lookup fields, so the next release resets the network (see "Stored chains are kept") |
+| Genesis hash | `0x55e21eefc811cd2a463619c39284ded25eec129124ce02a6326f864bcc3e03eb` |
 | Allocation | none: coins come only from mined rewards |
 | EVM | the Ghost EVM profile from block 0, as on the internal network |
 | Consensus constants | its own (`ghost.TestNetParams`), below |
@@ -232,24 +201,23 @@ cannot stop a synced miner. The hold is `snapSyncPending` in
 With `--state.scheme=path` starting the miner still turns snap sync off, as
 before: a snap sync turns the path-based database off until it finishes,
 which a miner cannot mine through. Such a node full-syncs from genesis,
-which works on the test network from the next reset on (see below). Start
-it without mining, or with the hash-based database, to snap sync.
+which works on the test network (see below). Start it without mining, or
+with the hash-based database, to snap sync.
 `eth/snap_mining_test.go` checks both.
 
 ## Consensus changes on the test network
 
-From the next reset on, a change to the consensus rules (what a block, a
-commit or a reveal must be for a node to accept it) reaches the running test
-network in one of two ways, never silently:
+A change to the consensus rules (what a block, a commit or a reveal must be
+for a node to accept it) reaches the running test network in one of two ways,
+never silently:
 
 - with an activation height, so a node checks blocks below it by the old
   rules and full sync from genesis still works; or
 - with a new genesis, so every test node moves its old chain aside (see
   below) and the network starts again.
 
-A change that does neither leaves old blocks that new nodes refuse, as build
-79 refused block 1394 of the chain before this reset, and only snap sync
-can join such a chain.
+A change that does neither leaves old blocks that new nodes refuse, so only
+snap sync can join such a chain.
 
 ## Stored chains are kept
 
@@ -267,7 +235,7 @@ it and starts on the built-in genesis. Without this it would start on the old
 chain, find no peers there and mine alone.
 
 The chain data is renamed to a dated sibling folder, such as
-`chaindata.old-2026-10-27` (`chaindata.old-2026-10-27-2` and so on if that
+`chaindata.old-2026-11-29` (`chaindata.old-2026-11-29-2` and so on if that
 exists), and a freezer kept elsewhere with `--datadir.ancient` is renamed the
 same way beside it. Nothing is deleted. The keystore and the node key are not
 touched. The node logs one warning naming the old genesis hash, the new one

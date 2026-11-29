@@ -138,9 +138,8 @@ repository's `install.sh` are all-zero placeholders, so that copy accepts no
 release: run the one line above, which fetches the copy a release publishes
 with its own checker hashes written in.
 
-To join the public test network from a new computer, follow
-[docs/public-testnet.md](docs/public-testnet.md#join-it): it adds one step
-before the one line so the node's first sync works.
+See [docs/public-testnet.md](docs/public-testnet.md#join-it) for how to check
+that your node has synced and is on the same chain.
 
 Windows nodes are not published yet: a Windows build has no reveal proof
 verifier, so it would reject every block that holds a reveal and split off the
@@ -157,7 +156,7 @@ irm https://get.specter.cash/win | iex
 or this into CMD:
 
 ```bat
-curl -fsSL https://get.specter.cash/win.cmd -o "%TEMP%\ghost-install.cmd" && "%TEMP%\ghost-install.cmd" && del "%TEMP%\ghost-install.cmd"
+curl -fsSL https://get.specter.cash/cmd -o "%TEMP%\ghost-install.cmd" && "%TEMP%\ghost-install.cmd" && del "%TEMP%\ghost-install.cmd"
 ```
 
 They run [install/install.ps1](install/install.ps1) and
