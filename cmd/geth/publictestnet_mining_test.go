@@ -34,12 +34,10 @@ import (
 const testMiningFloor = 64
 
 // A geth run as "geth-test-mining" is a "geth-test-seeds" run on the public
-// test network with its difficulty floor lowered to testMiningFloor. The
-// genesis stays the test network's: ASERT is at the floor on a chain started
-// weeks after the genesis time, so the floor alone sets each block's
-// difficulty. Blocks carry real RandomX seals and every node checks them.
-// Every node of a test runs as "geth-test-mining" so they all agree on the
-// rules.
+// test network with its difficulty floor and ASERT anchor lowered to
+// testMiningFloor. The genesis block itself stays the test network's. Blocks
+// carry real RandomX seals and every node checks them. Every node of a test
+// runs as "geth-test-mining" so they all agree on the rules.
 func init() {
 	reexec.Register("geth-test-mining", func() {
 		ghost.SetTestNetMinDifficultyForTests(testMiningFloor)
