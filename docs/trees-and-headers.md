@@ -269,7 +269,7 @@ empty marker-set roots and the digest of empty lists
 (`ghosttree.GenesisHeaderFields`); the genesis state root stays that of the
 allocation. The lookup fields change every Ghost genesis hash: the public
 test network's is now
-`1beeb3088d741bdde1f5285fec7fea05b2d598237657e37741099d3e82867176`, and a
+`55e21eefc811cd2a463619c39284ded25eec129124ce02a6326f864bcc3e03eb`, and a
 node with the old chain moves it aside and starts on the new genesis.
 Developer mode's configuration has no EIP-1559, so its later blocks have no
 base fee and carry no Ghost fields.

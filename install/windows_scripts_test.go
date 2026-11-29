@@ -218,7 +218,7 @@ func TestWindowsInstallerScripts(t *testing.T) {
 	}
 	for _, line := range []string{
 		"irm https://get.specter.cash/win | iex",
-		`curl -fsSL https://get.specter.cash/win.cmd -o "%TEMP%\ghost-install.cmd" && "%TEMP%\ghost-install.cmd" && del "%TEMP%\ghost-install.cmd"`,
+		`curl -fsSL https://get.specter.cash/cmd -o "%TEMP%\ghost-install.cmd" && "%TEMP%\ghost-install.cmd" && del "%TEMP%\ghost-install.cmd"`,
 	} {
 		if !strings.Contains(string(readme), line) {
 			t.Errorf("README.md does not give the line %s", line)
