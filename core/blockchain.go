@@ -1092,7 +1092,7 @@ func (bc *BlockChain) commitRestoreStates(db *triedb.Database) {
 			log.Error("Restore server state not written: header missing", "number", number)
 			continue
 		}
-		if err := db.Commit(header.Root, true); err != nil {
+		if err := db.Commit(header.Root, false); err != nil {
 			log.Error("Failed to commit restore server state", "number", number, "err", err)
 		}
 	}
