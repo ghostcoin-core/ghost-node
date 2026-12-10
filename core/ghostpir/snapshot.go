@@ -42,6 +42,13 @@ var (
 	// ErrSnapshotChain is returned when the ancestry of a head cannot be
 	// walked down to its snapshot anchor.
 	ErrSnapshotChain = errors.New("ghostpir: snapshot anchor not in the head's ancestry")
+
+	// ErrStateUnavailable is returned when the state after a block a
+	// snapshot or its later blocks need cannot be opened: the node has
+	// pruned it, as it does to all but its newest states when it restarts.
+	// A pruned state does not come back, so a restore server waits for the
+	// next anchor rather than retrying the same one on every head.
+	ErrStateUnavailable = errors.New("ghostpir: block state unavailable")
 )
 
 // SnapshotNumber is the number of the anchor of the snapshot a head at block
@@ -391,7 +398,7 @@ func (s *Snapshotter) Update(head *types.Header) (*Snapshot, bool, error) {
 	var st ghosttree.StateDB
 	if s.state != nil {
 		if st, err = s.state(anchor); err != nil {
-			err = fmt.Errorf("state of anchor %d: %w", anchor.Number, err)
+			err = fmt.Errorf("%w: state of anchor %d: %v", ErrStateUnavailable, anchor.Number, err)
 		}
 	}
 	var snap *Snapshot

@@ -180,6 +180,12 @@ type BulkServer struct {
 
 	mu  sync.Mutex // serialises Update
 	cur atomic.Pointer[bulkState]
+
+	// waiting is the anchor whose interval cannot be served because a state
+	// it needs is gone (ErrStateUnavailable): Update serves nothing and
+	// tries no rebuild until the head's anchor is another block. Guarded by
+	// mu.
+	waiting common.Hash
 }
 
 // NewBulkServer serves the snapshots of the tree history h, reading headers
@@ -222,13 +228,37 @@ func (s *BulkServer) Snapshot() *Snapshot {
 // to the head. The history must hold the head's chain, canonical. If the
 // update fails the server serves nothing until an update succeeds: it never
 // answers from a chain the node has left.
+//
+// If a state the update needs is gone (ErrStateUnavailable), as after a
+// restart that kept only the newest states, the server serves nothing for
+// the rest of that anchor's interval: it logs the failure once, does not
+// retry it on later heads of the interval, and rebuilds when the head
+// reaches the next anchor, whose states the node has just made.
 func (s *BulkServer) Update(head *types.Header) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	var anchor common.Hash
+	if head != nil && head.Number != nil && head.Number.IsUint64() {
+		if a, err := s.snaps.ancestor(head, SnapshotNumber(head.Number.Uint64())); err == nil {
+			anchor = a.Hash()
+		}
+	}
+	if anchor != (common.Hash{}) && anchor == s.waiting {
+		s.cur.Store(nil)
+		s.log.Debug("PIR restore server waits for the next snapshot anchor", "head", head.Number)
+		return fmt.Errorf("%w: waiting for the next snapshot anchor after head %d", ErrStateUnavailable, head.Number)
+	}
+	s.waiting = common.Hash{}
 	st, err := s.update(head)
 	if err != nil {
 		s.cur.Store(nil)
+		if errors.Is(err, ErrStateUnavailable) && anchor != (common.Hash{}) {
+			s.waiting = anchor
+			next := SnapshotNumber(head.Number.Uint64()) + SnapshotInterval
+			s.log.Warn("PIR restore server waits for the next snapshot anchor", "head", head.Number, "next", next, "err", err)
+			return err
+		}
 		s.log.Warn("Failed to update PIR restore server", "err", err)
 		return err
 	}
@@ -373,7 +403,7 @@ func (s *BulkServer) blockLookup(header *types.Header) (*ghosttree.BlockLookup, 
 	}
 	st, err := s.stateAt(header)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrStateUnavailable, err)
 	}
 	l, err := ghosttree.ReadBlockLookup(st, header.Number.Uint64())
 	if err != nil {
