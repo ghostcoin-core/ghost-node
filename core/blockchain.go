@@ -34,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/prque"
 	"github.com/ethereum/go-ethereum/consensus"
 	"github.com/ethereum/go-ethereum/consensus/misc/eip4844"
+	"github.com/ethereum/go-ethereum/core/ghostpir"
 	"github.com/ethereum/go-ethereum/core/ghostpriv"
 	"github.com/ethereum/go-ethereum/core/ghosttree"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -1070,6 +1071,33 @@ func (bc *BlockChain) unwindTreeHistory(hash common.Hash, number uint64) {
 	}
 }
 
+// commitRestoreStates writes to disk, on a clean stop of a hash-scheme chain
+// that keeps the tree history, the state after every block from the head's
+// PIR snapshot anchor up to the head. The restore server builds its snapshot
+// from the anchor's state and serves the lookup lists of each later block
+// from that block's state; without them it could serve nothing after a
+// restart until the head reached the next anchor. That is at most
+// ghostpir.SnapshotInterval states, all still in memory, and most of their
+// nodes are shared with the head's.
+func (bc *BlockChain) commitRestoreStates(db *triedb.Database) {
+	if bc.treeHistory == nil {
+		return
+	}
+	head := bc.CurrentBlock().Number.Uint64()
+	from := ghostpir.SnapshotNumber(head)
+	log.Info("Writing restore server states to disk", "from", from, "to", head)
+	for number := from; number <= head; number++ {
+		header := bc.GetHeaderByNumber(number)
+		if header == nil {
+			log.Error("Restore server state not written: header missing", "number", number)
+			continue
+		}
+		if err := db.Commit(header.Root, true); err != nil {
+			log.Error("Failed to commit restore server state", "number", number, "err", err)
+		}
+	}
+}
+
 // treeRecords returns the tree history records of a stored block, read from
 // the receipt logs of its transactions.
 func (bc *BlockChain) treeRecords(header *types.Header) ([]ghosttree.Record, error) {
@@ -1163,6 +1191,7 @@ func (bc *BlockChain) Stop() {
 					}
 				}
 			}
+			bc.commitRestoreStates(triedb)
 			if snapBase != (common.Hash{}) {
 				log.Info("Writing snapshot state to disk", "root", snapBase)
 				if err := triedb.Commit(snapBase, true); err != nil {
