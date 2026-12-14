@@ -884,7 +884,7 @@ func TestOrdinaryRevealV2Recipient(t *testing.T) {
 // binding under the version 2 tag with the type COIN version 2, and the
 // 380-byte note in the verifier's inputs and the receipt log.
 func TestOrdinaryRevealV2Decode(t *testing.T) {
-	if types.GhostRevealPayloadSize != 1_311_306 || ghostpriv.PayloadSize != 1_311_306 || ghostpriv.EnvelopeSize != 1_311_307 {
+	if types.GhostRevealPayloadSize != 1_638_986 || ghostpriv.PayloadSize != 1_638_986 || ghostpriv.EnvelopeSize != 1_638_987 {
 		t.Fatalf("payload %d, envelope %d", ghostpriv.PayloadSize, ghostpriv.EnvelopeSize)
 	}
 	if ghostpriv.RevealVersion != 2 || ghostpriv.NoteSize != 380 || ghostpriv.BindingSize != 623 {
@@ -898,7 +898,7 @@ func TestOrdinaryRevealV2Decode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(env) != 1_311_307 || binary.BigEndian.Uint16(env[1:3]) != 2 || !bytes.Equal(env[len(env)-16-380:len(env)-16], r.Note[:]) || !bytes.Equal(env[len(env)-16:], r.RemainderTag[:]) {
+	if len(env) != 1_638_987 || binary.BigEndian.Uint16(env[1:3]) != 2 || !bytes.Equal(env[len(env)-16-380:len(env)-16], r.Note[:]) || !bytes.Equal(env[len(env)-16:], r.RemainderTag[:]) {
 		t.Fatalf("envelope of %d bytes", len(env))
 	}
 	dec, err := ghostpriv.DecodeReveal(env)
@@ -908,7 +908,7 @@ func TestOrdinaryRevealV2Decode(t *testing.T) {
 	if dec.Version != 2 || dec.Note != r.Note || dec.RemainderTag != r.RemainderTag {
 		t.Fatal("decode does not give back the version, the note and the remainder tag")
 	}
-	if tx, err := types.NewGhostRevealTx(env); err != nil || tx.Size() != 1_311_307 || tx.Gas() != 21_371_912 {
+	if tx, err := types.NewGhostRevealTx(env); err != nil || tx.Size() != 1_638_987 || tx.Gas() != 26_614_792 {
 		t.Fatalf("transaction: %v", err)
 	}
 
@@ -920,10 +920,10 @@ func TestOrdinaryRevealV2Decode(t *testing.T) {
 	if _, err := ghostpriv.DecodeReveal(v1); !errors.Is(err, ghostpriv.ErrRevealVersion) {
 		t.Errorf("version 1 at the version 2 length: %v", err)
 	}
-	if _, err := ghostpriv.DecodeReveal(env[:1+1_311_066]); !errors.Is(err, ghostpriv.ErrRevealVersion) {
+	if _, err := ghostpriv.DecodeReveal(env[:1+1_638_746]); !errors.Is(err, ghostpriv.ErrRevealVersion) {
 		t.Errorf("version 2 at the version 1 length: %v", err)
 	}
-	for _, n := range []int{1 + 1_311_065, 1 + 1_311_067, 1 + 1_311_290, 1 + 1_311_305, 1 + 1_311_307} {
+	for _, n := range []int{1 + 1_638_745, 1 + 1_638_747, 1 + 1_638_970, 1 + 1_638_985, 1 + 1_638_987} {
 		e := make([]byte, n)
 		copy(e, env)
 		if _, err := ghostpriv.DecodeReveal(e); !errors.Is(err, ghostpriv.ErrRevealLength) {
@@ -989,7 +989,7 @@ func asV1(f *fixture, r *ghostpriv.Reveal) *ghostpriv.Reveal {
 // policy is refused like a version 2 one.
 func TestOrdinaryRevealV2KeepsVersion1(t *testing.T) {
 	useStub(t)
-	if types.GhostRevealV1PayloadSize != 1_311_066 || ghostpriv.EnvelopeSizeV1 != 1_311_067 || types.GhostRevealV1Gas != 21_090_372 || ghostpriv.GasPrivV1 != 16*1_311_067+21_000+92_300 {
+	if types.GhostRevealV1PayloadSize != 1_638_746 || ghostpriv.EnvelopeSizeV1 != 1_638_747 || types.GhostRevealV1Gas != 26_333_252 || ghostpriv.GasPrivV1 != 16*1_638_747+21_000+92_300 {
 		t.Fatalf("version 1 payload %d, gas %d", types.GhostRevealV1PayloadSize, types.GhostRevealV1Gas)
 	}
 
@@ -1005,11 +1005,11 @@ func TestOrdinaryRevealV2KeepsVersion1(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(env) != 1_311_067 || binary.BigEndian.Uint16(env[1:3]) != 1 || !bytes.Equal(env[len(env)-156:], r.Note[:156]) {
+		if len(env) != 1_638_747 || binary.BigEndian.Uint16(env[1:3]) != 1 || !bytes.Equal(env[len(env)-156:], r.Note[:156]) {
 			t.Fatalf("envelope of %d bytes", len(env))
 		}
 		tx, err := types.NewGhostRevealTx(env)
-		if err != nil || tx.Size() != 1_311_067 || tx.Gas() != 21_090_372 || !bytes.Equal(tx.GhostRevealEnvelope(), env) {
+		if err != nil || tx.Size() != 1_638_747 || tx.Gas() != 26_333_252 || !bytes.Equal(tx.GhostRevealEnvelope(), env) {
 			t.Fatalf("transaction: %v", err)
 		}
 		dec, err := ghostpriv.DecodeReveal(env)
@@ -1076,7 +1076,7 @@ func TestOrdinaryRevealV2KeepsVersion1(t *testing.T) {
 		chain := f.newChain()
 		f.insert(chain, blocks)
 		block := blocks[4]
-		if tx.Size() != 1_311_067 || block.GasUsed() != ghostpriv.GasPrivV1 {
+		if tx.Size() != 1_638_747 || block.GasUsed() != ghostpriv.GasPrivV1 {
 			t.Fatalf("reveal of %d bytes, block gas %d", tx.Size(), block.GasUsed())
 		}
 		rs := chain.GetReceiptsByHash(block.Hash())

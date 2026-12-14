@@ -53,22 +53,22 @@ func testDataRevealEnvelope() []byte {
 // its 380-byte note and 16-byte remainder tag, and its gas G_PRIV, and the data reveal's own payload,
 // which keeps its 156-byte note slot, and its own gas G_DATA.
 func TestRevealSizesAndGas(t *testing.T) {
-	if GhostRevealPayloadSize != 1_311_306 || GhostRevealEnvelopeSize != 1_311_307 {
+	if GhostRevealPayloadSize != 1_638_986 || GhostRevealEnvelopeSize != 1_638_987 {
 		t.Errorf("coin reveal payload %d, envelope %d", GhostRevealPayloadSize, GhostRevealEnvelopeSize)
 	}
-	if GhostDataRevealPayloadSize != 1_311_066 || GhostDataRevealEnvelopeSize != 1_311_067 {
+	if GhostDataRevealPayloadSize != 1_638_746 || GhostDataRevealEnvelopeSize != 1_638_747 {
 		t.Errorf("data reveal payload %d, envelope %d", GhostDataRevealPayloadSize, GhostDataRevealEnvelopeSize)
 	}
-	if GhostRevealGas != 21_371_912 {
+	if GhostRevealGas != 26_614_792 {
 		t.Errorf("G_PRIV %d", GhostRevealGas)
 	}
-	if 16*GhostRevealEnvelopeSize+21_000+370_000 != 21_371_912 {
+	if 16*GhostRevealEnvelopeSize+21_000+370_000 != 26_614_792 {
 		t.Errorf("G_PRIV is not 16 per envelope byte, 21,000 and 370,000")
 	}
-	if GhostDataRevealGas != 21_090_372 {
+	if GhostDataRevealGas != 26_333_252 {
 		t.Errorf("G_DATA %d", GhostDataRevealGas)
 	}
-	if 16*GhostDataRevealEnvelopeSize+21_000+92_300 != 21_090_372 {
+	if 16*GhostDataRevealEnvelopeSize+21_000+92_300 != 26_333_252 {
 		t.Errorf("G_DATA is not 16 per envelope byte, 21,000 and 92,300")
 	}
 }

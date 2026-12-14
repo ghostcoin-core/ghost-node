@@ -70,9 +70,15 @@ type RootVerifier struct {
 
 // The linked verifier with keys verifies both roots.
 var (
-	_ BundleVerifier     = (*RootVerifier)(nil)
-	_ PublicRootVerifier = (*RootVerifier)(nil)
+	_ BundleVerifier       = (*RootVerifier)(nil)
+	_ PublicRootVerifier   = (*RootVerifier)(nil)
+	_ RootKeyReadyVerifier = (*RootVerifier)(nil)
 )
+
+// RootKeysReady reports whether both root verifier keys are populated.
+func (v *RootVerifier) RootKeysReady() bool {
+	return v != nil && len(v.bundleKey) == RootKeySize && len(v.publicKey) == RootKeySize
+}
 
 // NewRootVerifier returns the linked proof verifier with bundleKey as the
 // bundle root's verifier key and publicKey as the public root's, each

@@ -34,7 +34,7 @@ var ErrNoProofVerifier = errors.New("this node was built without the reveal proo
 // the first block holding a reveal and mine a fork of its own. The internal
 // network and developer mode still run, for tests and development.
 func checkProofVerifier(chainID *big.Int) error {
-	if ethconfig.PublicNetwork(chainID) && !ghostpriv.CanVerifyProofs() {
+	if ethconfig.PublicNetwork(chainID) && (!ghostpriv.CanVerifyProofs() || !ghostpriv.CanVerifyRootProofs()) {
 		return fmt.Errorf("%w (chain ID %v)", ErrNoProofVerifier, chainID)
 	}
 	return nil

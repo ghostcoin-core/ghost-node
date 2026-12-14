@@ -18,6 +18,7 @@ package types
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/big"
@@ -27,6 +28,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rlp"
+	"golang.org/x/crypto/sha3"
 )
 
 // The account transaction (spec 09, section 6; docs/account-transactions.md):
@@ -82,6 +84,16 @@ const (
 	// GhostKeyRegistryTag is the hash tag of the storage key under which the
 	// key identity of an account is recorded.
 	GhostKeyRegistryTag = "ghost/key-registry/v1"
+
+	// GhostKeySchemeTag is the hash tag of the storage key under which the
+	// canonical signature scheme of a registered account is recorded.
+	GhostKeySchemeTag = "ghost/key-scheme/v1"
+
+	// GhostMLDSAKeyHashTag is the hash tag of the storage key under which
+	// the ML-DSA-44 FIPS 204 tr[0..32] = SHAKE256(ml_pk, 32) public key
+	// hash of a registered ML-DSA-capable account is recorded for public
+	// root bindings.
+	GhostMLDSAKeyHashTag = "ghost/key-mldsa-tr/v1"
 )
 
 // The key identity of an account.
@@ -135,16 +147,71 @@ func GhostAccountKeyIdentityOf(scheme uint16, publicKey []byte) common.Hash {
 	return ghostTaggedHash(GhostAccountKeyTag, id[:], publicKey)
 }
 
+// GhostCanonicalScheme normalizes a scheme ID to its canonical account
+// scheme (0x0004 maps to 0x0003).
+func GhostCanonicalScheme(scheme uint16) uint16 {
+	if scheme == GhostSchemeSLHDSARescue {
+		return GhostSchemeMLDSA44Rescue
+	}
+	return scheme
+}
+
+// GhostMLDSAKeyHashOf returns the 32-byte ML-DSA-44 public key hash
+// SHAKE256(ml_dsa_pk, 32) (FIPS 204 tr[0..32]) proved by the public-root
+// ML-DSA STARK circuit for schemes 0x0001, 0x0003, and 0x0004. Returns the
+// zero hash for SLH-DSA-only (0x0002) or any malformed key.
+func GhostMLDSAKeyHashOf(scheme uint16, publicKey []byte) common.Hash {
+	switch scheme {
+	case GhostSchemeMLDSA44, GhostSchemeMLDSA44Rescue, GhostSchemeSLHDSARescue:
+		if len(publicKey) < GhostMLDSA44PublicKeySize {
+			return common.Hash{}
+		}
+		var out common.Hash
+		h := sha3.NewShake256()
+		_, _ = h.Write(publicKey[:GhostMLDSA44PublicKeySize])
+		_, _ = h.Read(out[:])
+		return out
+	default:
+		return common.Hash{}
+	}
+}
+
 // GhostKeyRegistryKey returns the storage key, in GhostKeyRegistryAccount, of
 // the key identity of account: K("ghost/key-registry/v1", account).
 func GhostKeyRegistryKey(account common.Address) common.Hash {
 	return ghostTaggedHash(GhostKeyRegistryTag, account[:])
 }
 
+// GhostKeySchemeKey returns the storage key, in GhostKeyRegistryAccount, of
+// the canonical scheme of account: K("ghost/key-scheme/v1", account).
+func GhostKeySchemeKey(account common.Address) common.Hash {
+	return ghostTaggedHash(GhostKeySchemeTag, account[:])
+}
+
+// GhostMLDSAKeyHashKey returns the storage key, in GhostKeyRegistryAccount, of
+// the ML-DSA-44 tr[0..32] key hash of account: K("ghost/key-mldsa-tr/v1", account).
+func GhostMLDSAKeyHashKey(account common.Address) common.Hash {
+	return ghostTaggedHash(GhostMLDSAKeyHashTag, account[:])
+}
+
 // GhostRecordedKeyIdentity returns the key identity of account read from
 // state, and the zero hash if none is recorded.
 func GhostRecordedKeyIdentity(st GhostKeyIdentityReader, account common.Address) common.Hash {
 	return st.GetState(GhostKeyRegistryAccount, GhostKeyRegistryKey(account))
+}
+
+// GhostRecordedKeyScheme returns the canonical scheme recorded in state for
+// account, or 0 if none is recorded.
+func GhostRecordedKeyScheme(st GhostKeyIdentityReader, account common.Address) uint16 {
+	w := st.GetState(GhostKeyRegistryAccount, GhostKeySchemeKey(account))
+	return binary.BigEndian.Uint16(w[30:32])
+}
+
+// GhostRecordedMLDSAKeyHash returns the ML-DSA-44 tr[0..32] public key hash
+// recorded in state for account, or the zero hash if none is recorded (or if
+// the account is SLH-DSA-only).
+func GhostRecordedMLDSAKeyHash(st GhostKeyIdentityReader, account common.Address) common.Hash {
+	return st.GetState(GhostKeyRegistryAccount, GhostMLDSAKeyHashKey(account))
 }
 
 // ghostSLHDSAParams is the one SLH-DSA parameter set of scheme 0x0002.
@@ -435,6 +502,16 @@ func (tx *Transaction) GhostAccountKeyIdentity() (common.Hash, bool) {
 		return common.Hash{}, false
 	}
 	return GhostAccountKeyIdentityOf(inner.SchemeID(), inner.PublicKey), true
+}
+
+// GhostAccountMLDSAKeyHash returns the ML-DSA-44 tr[0..32] hash of an account
+// transaction's public key, and false for any other transaction type.
+func (tx *Transaction) GhostAccountMLDSAKeyHash() (common.Hash, bool) {
+	inner, ok := tx.inner.(*GhostAccountTx)
+	if !ok {
+		return common.Hash{}, false
+	}
+	return GhostMLDSAKeyHashOf(inner.SchemeID(), inner.PublicKey), true
 }
 
 // GhostAccountAddress returns the sender of an account transaction without

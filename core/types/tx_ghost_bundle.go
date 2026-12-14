@@ -32,7 +32,7 @@ import (
 // carried without its proof field. A type of its own, 0x55, of fixed layout
 // that is not RLP:
 //
-//	version (2) | chain id (8) | count (2) | root proof (1,310,720) | count bodies of 586 bytes
+//	version (2) | chain id (8) | count (2) | root proof (1,638,400) | count bodies of 586 bytes
 //
 // Like the reveals it has no sender, nonce or signature, and its consensus
 // checks are in core/ghostpriv. It is not a member of IsGhostReveal: no pool,
@@ -48,7 +48,7 @@ const (
 
 	// GhostBundleProofSize is the length of the root proof field, the proof
 	// field of a reveal: the serialized proof followed by zeros.
-	GhostBundleProofSize = 1_310_720
+	GhostBundleProofSize = 1_638_400
 
 	// GhostBundleBodySize is the length of one bundled reveal: a version 2
 	// reveal payload without its proof field, its first 190 bytes, its

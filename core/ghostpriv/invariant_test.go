@@ -109,8 +109,9 @@ func TestAccountingInvariantRandomized(t *testing.T) {
 		if len(ready) > 0 && rng.Intn(3) > 0 {
 			k := ready[rng.Intn(len(ready))]
 			c := coins[k]
-			fee := genWindowFee(t, b).Total
-			if !c.value.Lt(fee) {
+			wf := genWindowFee(t, b)
+			fee := wf.Total
+			if _, coverErr := wf.Cover(b.BaseFee()); coverErr == nil && !c.value.Lt(fee) {
 				left := new(uint256.Int).Sub(c.value, fee)
 				out := new(uint256.Int)
 				if !left.IsZero() {

@@ -69,6 +69,12 @@ func newRootFixture(t *testing.T) *fixture {
 	if types.GhostRecordedKeyIdentity(st, poolAddr) != poolIdentity() {
 		t.Fatal("block 2 did not record the key of the pool tests' account")
 	}
+	if types.GhostRecordedMLDSAKeyHash(st, poolAddr) != poolMLDSAKeyHash() {
+		t.Fatal("block 2 did not record the ML-DSA key hash of the pool tests' account")
+	}
+	if types.GhostRecordedKeyScheme(st, poolAddr) != types.GhostSchemeMLDSA44 {
+		t.Fatal("block 2 did not record the key scheme of the pool tests' account")
+	}
 	return f
 }
 
@@ -76,6 +82,13 @@ func newRootFixture(t *testing.T) *fixture {
 func poolIdentity() common.Hash {
 	_, pub, _ := testAccount(0x01)
 	return types.GhostAccountKeyIdentityOf(types.GhostSchemeMLDSA44, pub)
+}
+
+// poolMLDSAKeyHash is the ML-DSA-44 tr[0..32] key hash proved by the public
+// root STARK circuit for the pool tests' account.
+func poolMLDSAKeyHash() common.Hash {
+	_, pub, _ := testAccount(0x01)
+	return types.GhostMLDSAKeyHashOf(types.GhostSchemeMLDSA44, pub)
 }
 
 // rootBinding is a binding of account and identity for the synthetic
@@ -125,7 +138,7 @@ func TestGhostPoolRefusesInvalidPublicRootWithOneVerification(t *testing.T) {
 	verifier := new(rootVerifier)
 	p := f.newCountedPool(f.chain, verifier)
 	chainID := f.gspec.Config.GetChainID().Uint64()
-	id := poolIdentity()
+	id := poolMLDSAKeyHash()
 	_, _, stranger := testAccount(0x7e)
 
 	if !p.Filter(f.publicRoot(chainID, nil, rootBinding(poolAddr, id, 0))) {
@@ -180,6 +193,7 @@ func TestGhostPoolRefusesInvalidPublicRootWithOneVerification(t *testing.T) {
 		{"root of another chain", f.publicRoot(chainID+1, badProof(), rootBinding(poolAddr, id, 3)), ghostpriv.ErrPublicRootChainID},
 		{"binding of an account with no key recorded", f.publicRoot(chainID, badProof(), rootBinding(stranger, id, 4)), ghostpriv.ErrPublicKeyIdentity},
 		{"binding of another key identity", f.publicRoot(chainID, badProof(), rootBinding(poolAddr, common.Hash{0x1d}, 5)), ghostpriv.ErrPublicKeyIdentity},
+		{"binding of keccak key identity instead of ML-DSA hash", f.publicRoot(chainID, badProof(), rootBinding(poolAddr, poolIdentity(), 51)), ghostpriv.ErrPublicKeyIdentity},
 		{"a later binding of another key identity", f.publicRoot(chainID, badProof(), rootBinding(poolAddr, id, 6), rootBinding(poolAddr, common.Hash{0x1d}, 7)), ghostpriv.ErrPublicKeyIdentity},
 		{"more bindings than a block holds", f.publicRoot(chainID, badProof(), tooMany...), ghostpriv.ErrPublicRootCount},
 	} {

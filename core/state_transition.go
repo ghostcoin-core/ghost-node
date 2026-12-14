@@ -226,6 +226,15 @@ type Message struct {
 	// zero for every other message.
 	GhostKeyIdentity common.Hash
 
+	// GhostMLDSAKeyHash is the ML-DSA-44 FIPS 204 tr[0..32] hash of a raw
+	// 0x52 account transaction (zero for SLH-DSA-only or non-0x52 txs),
+	// recorded alongside the key identity on key registration.
+	GhostMLDSAKeyHash common.Hash
+
+	// GhostBindingTx is true when this message comes from a 0x57 binding
+	// transaction (proved by a 0x56 public root).
+	GhostBindingTx bool
+
 	// When SkipAccountChecks is true, the message nonce is not checked against the
 	// account nonce in state. It also disables checking that the sender is an EOA.
 	// This field will be set to true for operations like RPC eth_call.
@@ -267,6 +276,9 @@ func TransactionToMessage(tx *types.Transaction, s types.Signer, baseFee *big.In
 	}
 	if identity, ok := tx.GhostAccountKeyIdentity(); ok {
 		msg.GhostKeyIdentity = identity
+	}
+	if mldsaHash, ok := tx.GhostAccountMLDSAKeyHash(); ok {
+		msg.GhostMLDSAKeyHash = mldsaHash
 	}
 	msg.ExtraIntrinsicGas, err = GhostAccountExtraIntrinsicGas(tx)
 	return msg, err
@@ -551,6 +563,8 @@ func (st *StateTransition) checkCommit() error {
 func (st *StateTransition) checkKeyRegistration() error {
 	msg := st.msg
 	switch {
+	case msg.GhostBindingTx:
+		return fmt.Errorf("%w: address %v, binding transaction cannot register a key", ErrGhostKeyRegistration, msg.From.Hex())
 	case msg.GhostKeyIdentity == (common.Hash{}) && !msg.SkipAccountChecks:
 		return fmt.Errorf("%w: address %v, not an account transaction", ErrGhostKeyRegistration, msg.From.Hex())
 	case msg.Value != nil && msg.Value.Sign() != 0:
@@ -747,11 +761,27 @@ func (st *StateTransition) recordKeyIdentity() {
 		return
 	}
 	key := types.GhostKeyRegistryKey(st.msg.From)
-	if st.state.GetState(types.GhostKeyRegistryAccount, key) == identity {
-		return
+	schemeKey := types.GhostKeySchemeKey(st.msg.From)
+	canonical := types.GhostCanonicalScheme(st.msg.GhostAccountScheme)
+	var schemeWord common.Hash
+	schemeWord[30] = byte(canonical >> 8)
+	schemeWord[31] = byte(canonical)
+	mldsaKey := types.GhostMLDSAKeyHashKey(st.msg.From)
+
+	changed := false
+	if st.state.GetState(types.GhostKeyRegistryAccount, key) != identity {
+		st.state.SetState(types.GhostKeyRegistryAccount, key, identity)
+		changed = true
 	}
-	st.state.SetState(types.GhostKeyRegistryAccount, key, identity)
-	if st.state.GetNonce(types.GhostKeyRegistryAccount) == 0 {
+	if canonical != 0 && st.state.GetState(types.GhostKeyRegistryAccount, schemeKey) != schemeWord {
+		st.state.SetState(types.GhostKeyRegistryAccount, schemeKey, schemeWord)
+		changed = true
+	}
+	if st.msg.GhostMLDSAKeyHash != (common.Hash{}) && st.state.GetState(types.GhostKeyRegistryAccount, mldsaKey) != st.msg.GhostMLDSAKeyHash {
+		st.state.SetState(types.GhostKeyRegistryAccount, mldsaKey, st.msg.GhostMLDSAKeyHash)
+		changed = true
+	}
+	if changed && st.state.GetNonce(types.GhostKeyRegistryAccount) == 0 {
 		st.state.SetNonce(types.GhostKeyRegistryAccount, 1)
 	}
 }

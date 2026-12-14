@@ -143,6 +143,30 @@ func CanVerifyProofs() bool {
 	return !none
 }
 
+// RootKeyReadyVerifier is an optional interface implemented by verifiers whose
+// root verifier keys are initialized at startup or construction time.
+type RootKeyReadyVerifier interface {
+	RootKeysReady() bool
+}
+
+// CanVerifyRootProofs reports whether the active verifier verifies both
+// bundle roots (0x55) and public roots (0x56), and has valid root verifier
+// keys loaded. A build without -tags ghostrelease (or with invalid embedded
+// production root keys) would reject every bundle or public root on a public
+// network.
+func CanVerifyRootProofs() bool {
+	v := ActiveVerifier()
+	_, okBundle := v.(BundleVerifier)
+	_, okPublic := v.(PublicRootVerifier)
+	if !okBundle || !okPublic {
+		return false
+	}
+	if r, ok := v.(RootKeyReadyVerifier); ok {
+		return r.RootKeysReady()
+	}
+	return true
+}
+
 type verifierBox struct{ v Verifier }
 
 var active atomic.Pointer[verifierBox]

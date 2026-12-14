@@ -149,7 +149,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // with the proof-carrying shape, and the state stage takes it only when its
 // to is a frozen policy of an earlier block.
 func TestProofTxClassAndSizeBounds(t *testing.T) {
-	if ghost.AccountTxMaxBytes != 131_072 || ghost.ProofTxMaxBytes != 1_048_576 || ghost.ProofTxMaxHeld != 4 {
+	if ghost.AccountTxMaxBytes != 131_072 || ghost.ProofTxMaxBytes != 1_572_864 || ghost.ProofTxMaxHeld != 4 {
 		t.Fatalf("caps %d, %d, %d", ghost.AccountTxMaxBytes, ghost.ProofTxMaxBytes, ghost.ProofTxMaxHeld)
 	}
 	if ghost.ProofPeerBudget != 4 || ghost.ProofFailLimit != 3 || ghost.ProofCheckSlots != 2 || ghost.ProofChecksPerHead != 16 || ghost.ProofRejectedMemory != 4096 ||

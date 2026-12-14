@@ -412,7 +412,7 @@ func applyGhostBindingTx(config ctypes.ChainConfigurator, gp *GasPool, statedb *
 		return nil, fmt.Errorf("%w: have %d want %d", types.ErrInvalidChainId, tx.ChainId(), chainID)
 	}
 	hash, _ := tx.GhostBindingTxHash(genesis)
-	node, err := ghostpriv.CheckBinding(statedb, carried, hash)
+	node, verifiedScheme, err := ghostpriv.CheckBindingForBlock(statedb, scheme, carried, hash, header.Number.Uint64())
 	if err != nil {
 		return nil, err
 	}
@@ -420,7 +420,8 @@ func applyGhostBindingTx(config ctypes.ChainConfigurator, gp *GasPool, statedb *
 		return nil, fmt.Errorf("%w: binding %d of the root is not the block's", ghostpriv.ErrPublicRootBinding, roots.next)
 	}
 	roots.next++
-	msg, err := ghostBindingMessage(tx, scheme, carried, header.BaseFee)
+	recordedIdentity := types.GhostRecordedKeyIdentity(statedb, carried.Account())
+	msg, err := ghostBindingMessage(tx, verifiedScheme, carried, recordedIdentity, header.BaseFee)
 	if err != nil {
 		return nil, err
 	}
@@ -428,10 +429,11 @@ func applyGhostBindingTx(config ctypes.ChainConfigurator, gp *GasPool, statedb *
 }
 
 // ghostBindingMessage converts a binding transaction into a Message from the
-// account of its binding, which the block's root proved, carrying its scheme
-// and key identity as an account transaction's message does, and the extra
-// intrinsic gas of a binding transaction (GhostBindingExtraIntrinsicGas).
-func ghostBindingMessage(tx *types.Transaction, scheme uint16, binding types.GhostBinding, baseFee *big.Int) (*Message, error) {
+// account of its binding, which the block's root proved, carrying its
+// state-verified scheme and recorded key identity as an account transaction's
+// message does, and the extra intrinsic gas of a binding transaction
+// (GhostBindingExtraIntrinsicGas).
+func ghostBindingMessage(tx *types.Transaction, scheme uint16, binding types.GhostBinding, recordedIdentity common.Hash, baseFee *big.Int) (*Message, error) {
 	msg := &Message{
 		From:               binding.Account(),
 		Nonce:              tx.Nonce(),
@@ -444,7 +446,8 @@ func ghostBindingMessage(tx *types.Transaction, scheme uint16, binding types.Gho
 		Data:               tx.Data(),
 		AccessList:         tx.AccessList(),
 		GhostAccountScheme: scheme,
-		GhostKeyIdentity:   binding.KeyIdentity(),
+		GhostKeyIdentity:   recordedIdentity,
+		GhostBindingTx:     true,
 	}
 	if baseFee != nil {
 		msg.GasPrice = cmath.BigMin(msg.GasPrice.Add(msg.GasTipCap, baseFee), msg.GasFeeCap)

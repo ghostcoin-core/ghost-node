@@ -220,16 +220,16 @@ func TestGhostActionTxRoundTrip(t *testing.T) {
 }
 
 // TestGhostActionTxGasAndSize checks the sizes and gas of the policy action:
-// an envelope of 949,373 bytes and a payload of 949,372, and G_ACTION =
-// 15,905,968, 16 per envelope byte, 21,000 and the fixed action charge of
+// an envelope of 1,412,221 bytes and a payload of 1,412,220, and G_ACTION =
+// 23,311,536, 16 per envelope byte, 21,000 and the fixed action charge of
 // 695,000, which holds ACTION_CALL_GAS of 250,000. The gas is the same for
 // every action, whatever its payload, and is the smallest of the native
 // classes.
 func TestGhostActionTxGasAndSize(t *testing.T) {
-	if GhostPolicyActionEnvelopeSize != 949_373 || GhostPolicyActionPayloadSize != 949_372 {
+	if GhostPolicyActionEnvelopeSize != 1_412_221 || GhostPolicyActionPayloadSize != 1_412_220 {
 		t.Fatalf("envelope %d, payload %d", GhostPolicyActionEnvelopeSize, GhostPolicyActionPayloadSize)
 	}
-	if GhostPolicyActionGas != 15_905_968 {
+	if GhostPolicyActionGas != 23_311_536 {
 		t.Fatalf("G_ACTION %d", GhostPolicyActionGas)
 	}
 	const actionCharge = 695_000

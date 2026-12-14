@@ -161,19 +161,19 @@ func TestBindingDigestLayout(t *testing.T) {
 // words must have their 20 leading bytes zero, and that the proof field's
 // padding must be zero.
 func TestEnvelopeSizeAndPadding(t *testing.T) {
-	if ghostpriv.EnvelopeSize != 1_311_307 || ghostpriv.PayloadSize != 1_311_306 || ghostpriv.ProofSize != 1_310_720 {
+	if ghostpriv.EnvelopeSize != 1_638_987 || ghostpriv.PayloadSize != 1_638_986 || ghostpriv.ProofSize != 1_638_400 {
 		t.Fatalf("sizes %d %d %d", ghostpriv.EnvelopeSize, ghostpriv.PayloadSize, ghostpriv.ProofSize)
 	}
 	// The data reveal keeps its envelope and its 156-byte note slot.
-	if types.GhostDataRevealEnvelopeSize != 1_311_067 || types.GhostDataRevealPayloadSize != 1_311_066 {
+	if types.GhostDataRevealEnvelopeSize != 1_638_747 || types.GhostDataRevealPayloadSize != 1_638_746 {
 		t.Fatalf("data reveal sizes %d %d", types.GhostDataRevealEnvelopeSize, types.GhostDataRevealPayloadSize)
 	}
-	// G_PRIV = 16 x 1,311,307 + 21,000 + 370,000 = 21,371,912; G_DATA = 16 x
-	// 1,311,067 + 21,000 + 92,300 = 21,090,372.
-	if ghostpriv.GasPriv != 16*1_311_307+21_000+370_000 || types.GhostRevealGas != ghostpriv.GasPriv {
+	// G_PRIV = 16 x 1,638,987 + 21,000 + 370,000 = 26,614,792; G_DATA = 16 x
+	// 1,638,747 + 21,000 + 92,300 = 26,333,252.
+	if ghostpriv.GasPriv != 16*1_638_987+21_000+370_000 || types.GhostRevealGas != ghostpriv.GasPriv {
 		t.Fatalf("G_PRIV %d", ghostpriv.GasPriv)
 	}
-	if ghostpriv.GasData != 16*1_311_067+21_000+92_300 || types.GhostDataRevealGas != ghostpriv.GasData {
+	if ghostpriv.GasData != 16*1_638_747+21_000+92_300 || types.GhostDataRevealGas != ghostpriv.GasData {
 		t.Fatalf("G_DATA %d", ghostpriv.GasData)
 	}
 	r := layoutReveal()
@@ -181,7 +181,7 @@ func TestEnvelopeSizeAndPadding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(env) != 1_311_307 || env[0] != 0x50 {
+	if len(env) != 1_638_987 || env[0] != 0x50 {
 		t.Fatalf("envelope of %d bytes, type %#x", len(env), env[0])
 	}
 	p := env[1:]
@@ -199,9 +199,9 @@ func TestEnvelopeSizeAndPadding(t *testing.T) {
 		{"out", 126, 158, word(0x5555)},
 		{"fee", 158, 190, word(0x6666)},
 		{"proof", 190, 290, r.Proof},
-		{"proof padding", 290, 1_310_910, make([]byte, 1_310_910-290)},
-		{"note", 1_310_910, 1_311_290, r.Note[:]},
-		{"remainder tag", 1_311_290, 1_311_306, r.RemainderTag[:]},
+		{"proof padding", 290, 1_638_590, make([]byte, 1_638_590-290)},
+		{"note", 1_638_590, 1_638_970, r.Note[:]},
+		{"remainder tag", 1_638_970, 1_638_986, r.RemainderTag[:]},
 	} {
 		if !bytes.Equal(p[f.from:f.to], f.want) {
 			t.Errorf("payload field %s at %d to %d", f.name, f.from, f.to)

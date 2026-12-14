@@ -95,6 +95,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/event"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/params/ghost"
 	"github.com/ethereum/go-ethereum/params/types/ctypes"
 	"github.com/ethereum/go-ethereum/params/vars"
 	"github.com/holiman/uint256"
@@ -820,6 +821,9 @@ func (p *Pool) admitPublicRoot(hash common.Hash, root *ghostpriv.PublicRoot, dec
 		if err != nil {
 			return nil, nil, fmt.Errorf("binding %d: %w", i, err)
 		}
+		if types.GhostRecordedKeyScheme(p.state, listed.Account()) == types.GhostSchemeMLDSA44Rescue && ghost.MLRescueSunset(p.head.Number.Uint64()+1) {
+			return nil, nil, fmt.Errorf("binding %d: %w: account %v scheme 0x0003 sunset", i, ghostpriv.ErrPublicKeyScheme, listed.Account().Hex())
+		}
 		bindings[i] = node
 	}
 	slot, err := p.remoteSlot(peer)
@@ -833,7 +837,7 @@ func (p *Pool) admitPublicRoot(hash common.Hash, root *ghostpriv.PublicRoot, dec
 // plain transfer of the scheme whose binding transaction is the cheapest.
 func minBindingTxGas() uint64 {
 	least := uint64(0)
-	for _, scheme := range []uint16{types.GhostSchemeMLDSA44, types.GhostSchemeSLHDSA, types.GhostSchemeMLDSA44Rescue, types.GhostSchemeSLHDSARescue} {
+	for _, scheme := range []uint16{types.GhostSchemeMLDSA44, types.GhostSchemeMLDSA44Rescue} {
 		extra, err := core.GhostBindingExtraIntrinsicGas(scheme)
 		if err != nil {
 			continue

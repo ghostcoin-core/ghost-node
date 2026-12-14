@@ -40,6 +40,14 @@ func (stubVerifier) VerifyReveal(*ghostpriv.VerifyInputs, []byte) error {
 	return ghostpriv.ErrNoVerifier
 }
 
+func (stubVerifier) VerifyBundle(*ghostpriv.BundleInputs, []byte) error {
+	return ghostpriv.ErrNoVerifier
+}
+
+func (stubVerifier) VerifyPublicRoot(*ghostpriv.PublicRootInputs, []byte) error {
+	return ghostpriv.ErrNoVerifier
+}
+
 // A test binary without the proof verifier runs every geth with
 // stubVerifier, except one run as "geth-test-no-verifier", which keeps the
 // build's default and so is what a shipped build without the verifier is.

@@ -31,7 +31,7 @@ const (
 	// ProofTxMaxBytes is the largest envelope of a proof-carrying
 	// transaction. Above it a transaction is dropped unread and, from a
 	// peer, counts as one failed check.
-	ProofTxMaxBytes = 1_048_576
+	ProofTxMaxBytes = 1_572_864
 
 	// ProofTxMaxHeld is the most proof-carrying transactions the pool
 	// holds, at most one of them per sender account.

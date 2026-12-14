@@ -189,7 +189,7 @@ func TestBundleBodyIsRevealWithoutProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := append(common.CopyBytes(payload[0:190]), payload[1_310_910:1_311_306]...)
+	want := append(common.CopyBytes(payload[0:190]), payload[1_638_590:1_638_986]...)
 	if len(body) != 586 || !bytes.Equal(body, want) {
 		t.Fatalf("body of %d bytes is not the payload without its proof field", len(body))
 	}
@@ -274,7 +274,7 @@ func TestBundleBodyIsRevealWithoutProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(benv) != 1+1_310_732+2*586 || benv[0] != 0x55 {
+	if len(benv) != 1+1_638_412+2*586 || benv[0] != 0x55 {
 		t.Fatalf("bundle envelope of %d bytes, type %#x", len(benv), benv[0])
 	}
 	p := benv[1:]
@@ -285,7 +285,7 @@ func TestBundleBodyIsRevealWithoutProof(t *testing.T) {
 		t.Fatal("root proof field")
 	}
 	secondBody, _ := ghostpriv.BundleBody(second)
-	if !bytes.Equal(p[1_310_732:1_310_732+586], body) || !bytes.Equal(p[1_310_732+586:], secondBody) {
+	if !bytes.Equal(p[1_638_412:1_638_412+586], body) || !bytes.Equal(p[1_638_412+586:], secondBody) {
 		t.Fatal("bodies are not in order after the root proof")
 	}
 	tx, err := types.NewGhostBundleTx(benv)
@@ -329,7 +329,7 @@ func TestBundleBodyIsRevealWithoutProof(t *testing.T) {
 		{"one byte short", benv[:len(benv)-1], ghostpriv.ErrBundleLength},
 		{"version 0", withBytes(1, 0, 0), ghostpriv.ErrBundleVersion},
 		{"version 2", withBytes(1, 0, 2), ghostpriv.ErrBundleVersion},
-		{"second body version 1", withBytes(1+1_310_732+586+1, 1), ghostpriv.ErrBundleBody},
+		{"second body version 1", withBytes(1+1_638_412+586+1, 1), ghostpriv.ErrBundleBody},
 	} {
 		if _, err := ghostpriv.DecodeBundle(c.env); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, err, c.want)
