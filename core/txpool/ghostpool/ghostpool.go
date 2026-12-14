@@ -78,14 +78,18 @@ package ghostpool
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"math/big"
+	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/lru"
 	"github.com/ethereum/go-ethereum/consensus/misc/eip1559"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/ghostpriv"
@@ -155,7 +159,16 @@ const (
 	// announceExpiry is how long an agreed fetch counts against a peer's
 	// in-flight budget when the transaction never arrives.
 	announceExpiry = time.Minute
+
+	// maxRPCPeers and rpcPeerIdleTTL bound the per-source budget records kept
+	// for remote HTTP/WS RPC submitters, which have no P2P DropPeer lifecycle.
+	maxRPCPeers    = 4096
+	rpcPeerIdleTTL = 10 * time.Minute
 )
+
+func isRPCPeer(peer string) bool {
+	return strings.HasPrefix(peer, "rpc:")
+}
 
 var (
 	// ErrPoolFull is returned for a transaction that would take the pool
@@ -219,7 +232,29 @@ var (
 
 // maxRejected is the most hashes of refused reveals the pool remembers; the
 // oldest is forgotten first.
-const maxRejected = 4096
+const (
+	maxRejected = 4096
+
+	// maxVerifiedProofs bounds the cache of immutable STARK proof verifications.
+	maxVerifiedProofs = 4096
+
+	// peerPenaltyTTL is how long a peer's or subnet's failed-proof count
+	// persists after disconnect so reconnecting cannot wipe bans.
+	peerPenaltyTTL = 30 * time.Minute
+
+	// maxPeerPenalties bounds stored post-disconnect failure penalties.
+	maxPeerPenalties = 4096
+)
+
+type peerPenalty struct {
+	failed int
+	until  time.Time
+}
+
+type verifiedProofKey struct {
+	hash     common.Hash
+	verifier reflect.Type
+}
 
 // rejectedSet is the bounded set of the hashes of refused reveals, each with
 // its first refusal, forgetting the oldest when full.
@@ -394,7 +429,8 @@ type entry struct {
 	bundleFees []*uint256.Int // the fee field of each reveal body in a bundle, read only
 	liveFees   []*uint256.Int // fees of bundle reveals currently unspent and matching window fees
 	paid       *uint256.Int   // the fee field of a reveal, the debit of an action
-	peer       string         // the peer that first delivered it, empty for a local one
+	peer       string         // the peer that first delivered it, empty for local or disconnected
+	local      bool           // true only for transactions originally submitted locally
 }
 
 // gas is the gas of the held transaction: that of its class, or for a
@@ -413,6 +449,7 @@ type peerBudget struct {
 	held       int                       // transactions held that it delivered first
 	validating int                       // transactions it delivered being checked
 	failed     int                       // proofs of its transactions failed, at any head
+	lastSeen   time.Time                 // last activity, for idle RPC record expiry
 }
 
 // Pool is the reveal pool.
@@ -435,29 +472,34 @@ type peerBudget struct {
 type Pool struct {
 	chain       BlockChain
 	verifier    func() ghostpriv.Verifier
+	now         func() time.Time
 	remoteSlots chan struct{} // one per check running, of any transaction
 	localSlot   chan struct{} // the slot only local transactions take
 
-	mu           sync.RWMutex
-	head         *types.Header
-	state        *state.StateDB
-	fees         classFeeSet // the fees of each reveal class in the next block
-	all          map[common.Hash]*entry
-	order        []common.Hash // hashes of the held transactions, first seen first
-	markers      map[markerKey]common.Hash
-	bytes        uint64                    // envelope bytes of the held reveals
-	validating   map[markerKey]common.Hash // reveals being checked, by marker
-	locals       int                       // local reveals among those being checked
-	actions      map[actionKey]common.Hash // held policy actions, by slot nonce
-	actionBytes  uint64                    // envelope bytes of the held actions
-	actionChecks map[common.Hash]bool      // actions being checked, true for a local one
-	localActions int                       // local actions among those being checked
-	bundles      int                       // held bundles
-	bundleChecks map[common.Hash]bool      // bundles being checked, true for a local one
-	localBundles int                       // local bundles among those being checked
-	rootChecks   map[common.Hash]struct{}  // public roots whose proof is being verified
-	peers        map[string]*peerBudget
-	rejected     rejectedSet // transactions refused for good, refused again unchecked
+	mu             sync.RWMutex
+	head           *types.Header
+	state          *state.StateDB
+	fees           classFeeSet // the fees of each reveal class in the next block
+	all            map[common.Hash]*entry
+	order          []common.Hash // hashes of the held transactions, first seen first
+	markers        map[markerKey]common.Hash
+	bytes          uint64                    // envelope bytes of the held reveals
+	validating     map[common.Hash]bool      // reveals being checked, keyed by tx hash (true = local)
+	locals         int                       // local reveals among those being checked
+	actions        map[actionKey]common.Hash // held policy actions, by slot nonce
+	actionBytes    uint64                    // envelope bytes of the held actions
+	actionChecks   map[common.Hash]bool      // actions being checked, true for a local one
+	localActions   int                       // local actions among those being checked
+	bundles        int                       // held bundles
+	bundleChecks   map[common.Hash]bool      // bundles being checked, true for a local one
+	localBundles   int                       // local bundles among those being checked
+	rootChecks     map[common.Hash]struct{}  // public roots whose proof is being verified
+	peers          map[string]*peerBudget
+	rpcPeers       int               // count of "rpc:*" entries currently in peers
+	peerSubnets    map[string]string // peer ID -> canonical IP or IPv6 /64 subnet
+	penalties      map[string]peerPenalty
+	rejected       rejectedSet // transactions refused for good, refused again unchecked
+	verifiedProofs lru.BasicLRU[verifiedProofKey, struct{}]
 
 	feed  event.Feed
 	scope event.SubscriptionScope
@@ -481,19 +523,137 @@ var errHeadMoving = errors.New("chain head kept moving while the reveal was chec
 // verifier of core/ghostpriv.
 func New(chain BlockChain) *Pool {
 	return &Pool{
-		chain:        chain,
-		verifier:     ghostpriv.ActiveVerifier,
-		remoteSlots:  make(chan struct{}, maxValidations-1),
-		localSlot:    make(chan struct{}, 1),
-		all:          make(map[common.Hash]*entry),
-		markers:      make(map[markerKey]common.Hash),
-		validating:   make(map[markerKey]common.Hash),
-		actions:      make(map[actionKey]common.Hash),
-		actionChecks: make(map[common.Hash]bool),
-		bundleChecks: make(map[common.Hash]bool),
-		rootChecks:   make(map[common.Hash]struct{}),
-		peers:        make(map[string]*peerBudget),
+		chain:          chain,
+		verifier:       ghostpriv.ActiveVerifier,
+		now:            time.Now,
+		remoteSlots:    make(chan struct{}, maxValidations-1),
+		localSlot:      make(chan struct{}, 1),
+		all:            make(map[common.Hash]*entry),
+		markers:        make(map[markerKey]common.Hash),
+		validating:     make(map[common.Hash]bool),
+		actions:        make(map[actionKey]common.Hash),
+		actionChecks:   make(map[common.Hash]bool),
+		bundleChecks:   make(map[common.Hash]bool),
+		rootChecks:     make(map[common.Hash]struct{}),
+		peers:          make(map[string]*peerBudget),
+		peerSubnets:    make(map[string]string),
+		penalties:      make(map[string]peerPenalty),
+		verifiedProofs: lru.NewBasicLRU[verifiedProofKey, struct{}](maxVerifiedProofs),
 	}
+}
+
+// BindPeerSubnet associates a peer identifier with its canonical remote IP or
+// IPv6 /64 subnet so failed-proof penalties persist across reconnects and node
+// ID rotations from the same source.
+func (p *Pool) BindPeerSubnet(peer, subnet string) {
+	if peer == "" || subnet == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.peerSubnets[peer] = subnet
+	if b, ok := p.peers[peer]; ok {
+		if prev := p.activePenalty(subnet); prev > b.failed {
+			b.failed = prev
+		}
+	}
+}
+
+func (p *Pool) currentTime() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
+// activePenalty returns the non-expired failure count stored under key.
+// The caller holds the lock.
+func (p *Pool) activePenalty(key string) int {
+	if key == "" {
+		return 0
+	}
+	pen, ok := p.penalties[key]
+	if !ok {
+		return 0
+	}
+	if !p.currentTime().Before(pen.until) {
+		delete(p.penalties, key)
+		return 0
+	}
+	return pen.failed
+}
+
+// recordPenalty persists a failed-proof count under key with TTL.
+// The caller holds the lock.
+func (p *Pool) recordPenalty(key string, failed int) {
+	if key == "" || failed <= 0 {
+		return
+	}
+	now := p.currentTime()
+	if cur, ok := p.penalties[key]; ok && now.Before(cur.until) && cur.failed > failed {
+		failed = cur.failed
+	}
+	if len(p.penalties) >= maxPeerPenalties {
+		for k, pen := range p.penalties {
+			if !now.Before(pen.until) {
+				delete(p.penalties, k)
+			}
+		}
+		if len(p.penalties) >= maxPeerPenalties {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, pen := range p.penalties {
+				if oldestKey == "" || pen.until.Before(oldestTime) {
+					oldestKey, oldestTime = k, pen.until
+				}
+			}
+			delete(p.penalties, oldestKey)
+		}
+	}
+	p.penalties[key] = peerPenalty{failed: failed, until: now.Add(peerPenaltyTTL)}
+}
+
+// peerFailedCount returns the highest active failed-proof count across the
+// connected peer record, its persisted peer penalty, and its subnet penalty.
+// The caller holds the lock.
+func (p *Pool) peerFailedCount(peer string) int {
+	if peer == "" {
+		return 0
+	}
+	failed := 0
+	if !isRPCPeer(peer) {
+		if b, ok := p.peers[peer]; ok && b.failed > failed {
+			failed = b.failed
+		}
+	}
+	if f := p.activePenalty(peer); f > failed {
+		failed = f
+	}
+	if subnet := p.peerSubnets[peer]; subnet != "" {
+		if f := p.activePenalty(subnet); f > failed {
+			failed = f
+		}
+	}
+	return failed
+}
+
+func (p *Pool) proofVerified(hash common.Hash, v ghostpriv.Verifier) bool {
+	if v == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, ok := p.verifiedProofs.Get(verifiedProofKey{hash: hash, verifier: reflect.TypeOf(v)})
+	return ok
+}
+
+func (p *Pool) markProofVerified(hash common.Hash, v ghostpriv.Verifier) {
+	if v == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.verifiedProofs.Add(verifiedProofKey{hash: hash, verifier: reflect.TypeOf(v)}, struct{}{})
 }
 
 // Filter accepts the coin reveal, the data reveal, the policy reveal, the
@@ -592,14 +752,23 @@ func (p *Pool) Reset(oldHead, newHead *types.Header) {
 	fees := p.windowFees(newHead)
 	p.mu.Lock()
 	p.head, p.state, p.fees = newHead, st, fees
-	now := time.Now()
-	for _, b := range p.peers {
+	now := p.currentTime()
+	for id, b := range p.peers {
 		b.tokens = PeerRevealsPerBlock
 		for hash, at := range b.announced {
 			// A transaction another peer delivered first, or one that never
 			// came, no longer holds an in-flight place.
 			if _, held := p.all[hash]; held || now.Sub(at) > announceExpiry {
 				delete(b.announced, hash)
+			}
+		}
+		if isRPCPeer(id) {
+			b.failed = p.activePenalty(id)
+			if b.held == 0 && b.validating == 0 && len(b.announced) == 0 && now.Sub(b.lastSeen) >= rpcPeerIdleTTL {
+				delete(p.peers, id)
+				if p.rpcPeers > 0 {
+					p.rpcPeers--
+				}
 			}
 		}
 	}
@@ -630,7 +799,10 @@ func (p *Pool) Reset(oldHead, newHead *types.Header) {
 				liveByTx[e.tx.Hash()] = live
 			}
 		default:
-			err = p.check(newHead, recheck.Copy(), e.tx, e.peer == "")
+			// The reveal's STARK proof was verified on admission and depends
+			// only on immutable transaction bytes and chain identity; recheck
+			// only lightweight stateful rules here to avoid stalling TxPool.loop.
+			err = p.checkRulesOnly(newHead, recheck.Copy(), e.tx, e.local)
 		}
 		if err != nil {
 			log.Debug("Dropped transaction on recheck", "hash", e.tx.Hash(), "type", e.tx.Type(), "err", err)
@@ -689,9 +861,15 @@ func (p *Pool) Add(txs []*types.Transaction, local bool, sync bool) []error {
 			}
 			continue
 		}
-		errs[i] = p.add(tx, "")
+		errs[i] = p.add(context.Background(), tx, "")
 	}
 	return errs
+}
+
+// AddLocalContext adds one locally submitted transaction, respecting ctx while
+// waiting for a verification slot.
+func (p *Pool) AddLocalContext(ctx context.Context, tx *types.Transaction) error {
+	return p.add(ctx, tx, "")
 }
 
 // AddFromPeer adds transactions delivered by a peer, under that peer's
@@ -705,27 +883,40 @@ func (p *Pool) AddFromPeer(peer string, txs []*types.Transaction) []error {
 			errs[i] = ErrNoPeer
 			continue
 		}
-		errs[i] = p.add(tx, peer)
+		errs[i] = p.add(context.Background(), tx, peer)
 	}
 	return errs
+}
+
+// AddFromPeerContext adds one remote transaction (from a P2P peer or a public
+// remote RPC client) under peer's budgets and failure limits, respecting ctx.
+func (p *Pool) AddFromPeerContext(ctx context.Context, peer string, tx *types.Transaction) error {
+	if peer == "" {
+		return ErrNoPeer
+	}
+	return p.add(ctx, tx, peer)
 }
 
 // add checks and inserts one transaction, first delivered by peer, empty
 // for a local one. The cheap refusals come first, under the lock, and a
 // remote transaction takes a check slot there or is dropped; then the
-// transaction holds a place under the caps and its slot, and a reveal its
-// marker, while its checks run outside the lock, and is inserted when they
-// pass on the head that is still the pool's.
-func (p *Pool) add(tx *types.Transaction, peer string) error {
+// transaction holds a place under the caps and its slot while its checks run
+// outside the lock, and is inserted when they pass on the head that is still
+// the pool's.
+func (p *Pool) add(ctx context.Context, tx *types.Transaction, peer string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if !p.Filter(tx) {
 		return fmt.Errorf("%w: type %#x", core.ErrTxTypeNotSupported, tx.Type())
 	}
 	hash := tx.Hash()
 	p.mu.Lock()
-	// A peer at the failed proof limit gets no more checks.
-	if b, ok := p.peers[peer]; ok && peer != "" && b.failed >= PeerMaxFailedProofs {
+	// A peer (or its subnet) at the failed proof limit gets no more checks,
+	// even after reconnecting.
+	if failed := p.peerFailedCount(peer); peer != "" && failed >= PeerMaxFailedProofs {
 		p.mu.Unlock()
-		return fmt.Errorf("%w: peer %s, %d failed proofs", ErrPeerFailLimit, peer, b.failed)
+		return fmt.Errorf("%w: peer %s, %d failed proofs", ErrPeerFailLimit, peer, failed)
 	}
 	// A transaction refused for good before is refused again without any
 	// check, and charged to the peer as any other.
@@ -740,29 +931,16 @@ func (p *Pool) add(tx *types.Transaction, peer string) error {
 	p.mu.Unlock()
 	switch tx.Type() {
 	case types.GhostPolicyActionTxType:
-		return p.addAction(tx, peer)
+		return p.addAction(ctx, tx, peer)
 	case types.GhostBundleTxType:
-		return p.addBundle(tx, peer)
+		return p.addBundle(ctx, tx, peer)
 	case types.GhostPublicRootTxType:
-		return p.addPublicRoot(tx, peer)
+		return p.addPublicRoot(ctx, tx, peer)
 	}
-	return p.addReveal(tx, peer)
+	return p.addReveal(ctx, tx, peer)
 }
 
-// addPublicRoot checks a public root and refuses it: the pool holds no root.
-// Under the lock, the peer is charged first, as for any transaction, then
-// come the decoding (the length, the count and the version), the peer's one
-// check slot, the chain id, a count no block's gas limit on the head can pay
-// for (ghostpriv.ErrPublicRootCount) and the key identities: each binding the root
-// lists must name an account whose key identity the head's state records,
-// and that identity. None of them verifies anything. Then the root takes a
-// check slot, a remote root without waiting, and its proof is verified once,
-// outside the lock, with the active verifier against the inputs the pool
-// builds from those bindings, this chain's id and its genesis hash. A proof
-// refused is ghostpriv.ErrPublicRootProof, counted to the peer as a failed
-// proof; a proof accepted is ErrPublicRootNotPooled. Both are remembered by
-// the root's hash, so the same root costs no second verification.
-func (p *Pool) addPublicRoot(tx *types.Transaction, peer string) error {
+func (p *Pool) addPublicRoot(ctx context.Context, tx *types.Transaction, peer string) error {
 	hash := tx.Hash()
 	root, decodeErr := ghostpriv.DecodePublicRoot(tx.GhostPublicRootEnvelope())
 	p.mu.Lock()
@@ -778,7 +956,16 @@ func (p *Pool) addPublicRoot(tx *types.Transaction, peer string) error {
 	}
 	p.mu.Unlock()
 
-	slot = p.takeSlot(slot)
+	slot, err = p.takeSlot(ctx, slot)
+	if err != nil {
+		p.mu.Lock()
+		delete(p.rootChecks, hash)
+		if b, ok := p.peers[peer]; ok && peer != "" && b.validating > 0 {
+			b.validating--
+		}
+		p.mu.Unlock()
+		return err
+	}
 	in := ghostpriv.NewPublicRootInputs(root.ChainID, p.chain.Genesis().Hash(), bindings)
 	err = ghostpriv.VerifyPublicRoot(p.verifier(), in, root.Proof)
 	p.mu.Lock()
@@ -806,6 +993,11 @@ func (p *Pool) admitPublicRoot(hash common.Hash, root *ghostpriv.PublicRoot, dec
 	// The same root being verified for another sender is not verified twice.
 	if _, ok := p.rootChecks[hash]; ok {
 		return nil, nil, txpool.ErrAlreadyKnown
+	}
+	// Bound concurrent public-root verifications (including local RPC) so
+	// callers cannot OOM or stall the pool with unbounded 0x56 floods.
+	if len(p.rootChecks) >= maxValidations {
+		return nil, nil, ErrChecksBusy
 	}
 	b, err := p.charge(peer, hash)
 	if err != nil {
@@ -867,8 +1059,10 @@ func minBindingTxGas() uint64 {
 }
 
 // addReveal checks and inserts one reveal, of any of the three reveal
-// types.
-func (p *Pool) addReveal(tx *types.Transaction, peer string) error {
+// types. Revealing checks dedupe in-flight work by transaction hash rather
+// than reserving the marker before proof verification, so an invalid proof
+// cannot grief an honest reveal sharing the same marker.
+func (p *Pool) addReveal(ctx context.Context, tx *types.Transaction, peer string) error {
 	hash := tx.Hash()
 	// Decoding runs the length, version and amount checks; a peer is charged
 	// for a reveal that fails them as for any other.
@@ -881,44 +1075,68 @@ func (p *Pool) addReveal(tx *types.Transaction, peer string) error {
 		p.mu.Unlock()
 		return err
 	}
-	p.validating[key] = hash
-	if peer != "" {
-		p.peers[peer].validating++
-	} else {
+	local := peer == ""
+	p.validating[hash] = local
+	if local {
 		p.locals++
+	} else {
+		p.peers[peer].validating++
 	}
 	head, st, err := p.snapshot()
 	p.mu.Unlock()
 
-	slot = p.takeSlot(slot)
+	slot, slotErr := p.takeSlot(ctx, slot)
+	if slotErr != nil {
+		p.mu.Lock()
+		delete(p.validating, hash)
+		if local {
+			p.locals--
+		} else if b, ok := p.peers[peer]; ok && b.validating > 0 {
+			b.validating--
+		}
+		p.mu.Unlock()
+		return slotErr
+	}
+	verified := false
 	err = p.checkUntilSettled(head, st, err, func(head *types.Header, st *state.StateDB) error {
-		return p.check(head, st, tx, peer == "")
+		if verified {
+			return p.checkRulesOnly(head, st, tx, local)
+		}
+		if err := p.check(head, st, tx, local); err != nil {
+			return err
+		}
+		verified = true
+		return nil
 	})
 	// The lock is held from here.
 	<-slot
-	delete(p.validating, key)
+	delete(p.validating, hash)
 	b, ok := p.peers[peer]
-	if peer == "" {
+	if local {
 		p.locals--
 	} else if ok && b.validating > 0 {
 		b.validating--
 	}
-	// Places a local reveal took while this one was checked are not counted
-	// against it at admission, so the caps are checked again here.
-	if err == nil && (len(p.markers) >= MaxReveals || p.bytes+tx.Size() > MaxBytes) {
-		err = fmt.Errorf("%w: %d reveals, %d bytes", ErrPoolFull, len(p.markers), p.bytes)
+	// Reserve the marker only after proof verification succeeds; also re-check
+	// the caps after releasing the lock.
+	if err == nil {
+		if other, held := p.markers[key]; held {
+			err = fmt.Errorf("%w: marker %x held by %x", ErrMarkerPending, key.marker, other)
+		} else if len(p.markers) >= MaxReveals || p.bytes+tx.Size() > MaxBytes {
+			err = fmt.Errorf("%w: %d reveals, %d bytes", ErrPoolFull, len(p.markers), p.bytes)
+		}
 	}
 	if err != nil {
 		err = p.refuse(hash, peer, err)
 		p.mu.Unlock()
 		return err
 	}
-	// The reveal held its marker and its place while it was checked, so only
-	// a peer that left can have changed what it is entered under.
+	// If the delivering peer disconnected mid-check, clear peer bookkeeping
+	// without ever promoting the remote entry to local=true.
 	if !ok {
 		peer = ""
 	}
-	p.insert(&entry{tx: tx, class: fields.class(), key: key, paid: fields.fee, peer: peer})
+	p.insert(&entry{tx: tx, class: fields.class(), key: key, paid: fields.fee, peer: peer, local: local})
 	p.markers[key] = hash
 	p.bytes += tx.Size()
 	p.mu.Unlock()
@@ -933,7 +1151,7 @@ func (p *Pool) addReveal(tx *types.Transaction, peer string) error {
 // proof is verified outside the lock; it takes its key when it is inserted,
 // so that of two valid actions for one key the first to finish is kept and
 // the other refused with ErrActionPending, which is no failed proof.
-func (p *Pool) addAction(tx *types.Transaction, peer string) error {
+func (p *Pool) addAction(ctx context.Context, tx *types.Transaction, peer string) error {
 	hash := tx.Hash()
 	envelope := tx.GhostPolicyActionEnvelope()
 	a, decodeErr := ghostpriv.DecodeAction(envelope)
@@ -955,10 +1173,30 @@ func (p *Pool) addAction(tx *types.Transaction, peer string) error {
 	head, st, err := p.snapshot()
 	p.mu.Unlock()
 
-	slot = p.takeSlot(slot)
+	slot, slotErr := p.takeSlot(ctx, slot)
+	if slotErr != nil {
+		p.mu.Lock()
+		delete(p.actionChecks, hash)
+		if local {
+			p.localActions--
+		} else if b, ok := p.peers[peer]; ok && b.validating > 0 {
+			b.validating--
+		}
+		p.mu.Unlock()
+		return slotErr
+	}
+	verified := false
 	err = p.checkUntilSettled(head, st, err, func(head *types.Header, st *state.StateDB) error {
-		_, _, err := ghostpriv.CheckAction(st, p.actionEnv(head), p.verifier(), envelope)
-		return err
+		v := p.verifier()
+		if verified || p.proofVerified(hash, v) {
+			return p.actionRules(head, st, tx)
+		}
+		if _, _, err := ghostpriv.CheckAction(st, p.actionEnv(head), v, envelope); err != nil {
+			return err
+		}
+		verified = true
+		p.markProofVerified(hash, v)
+		return nil
 	})
 	// The lock is held from here.
 	<-slot
@@ -988,7 +1226,7 @@ func (p *Pool) addAction(tx *types.Transaction, peer string) error {
 	if !ok {
 		peer = ""
 	}
-	p.insert(&entry{tx: tx, class: classAction, akey: key, paid: new(uint256.Int).Set(a.Debit), peer: peer})
+	p.insert(&entry{tx: tx, class: classAction, akey: key, paid: new(uint256.Int).Set(a.Debit), peer: peer, local: local})
 	p.actions[key] = hash
 	p.actionBytes += size
 	p.mu.Unlock()
@@ -1000,13 +1238,10 @@ func (p *Pool) addAction(tx *types.Transaction, peer string) error {
 // addBundle checks and inserts one private bundle. The checks its bytes
 // alone decide run first, under the lock (admitBundle); then the bundle
 // holds a check slot and a place under the bundle cap while, outside the
-// lock, the pool checks that some bundled marker is not spent on its head
-// and then verifies the root natively, once, last. The root's inputs are
-// built from the bundle's bytes, the chain id and the genesis only, so when
-// the head moves during the check only the markers are checked again. An
-// invalid root is refused with ghostpriv.ErrBundleProof, remembered for
-// good, and counted to the peer as a failed proof.
-func (p *Pool) addBundle(tx *types.Transaction, peer string) error {
+// lock, the pool checks that at least one bundled reveal has an unspent
+// marker, valid window fee, and eligible coin tree root before verifying the
+// root natively, once, last.
+func (p *Pool) addBundle(ctx context.Context, tx *types.Transaction, peer string) error {
 	hash := tx.Hash()
 	b, decodeErr := ghostpriv.DecodeBundle(tx.GhostBundleEnvelope())
 	size := tx.Size()
@@ -1037,10 +1272,21 @@ func (p *Pool) addBundle(tx *types.Transaction, peer string) error {
 	var liveFees []*uint256.Int
 	in := b.Inputs(b.ChainID, p.chain.Genesis().Hash())
 	verified := false
-	slot = p.takeSlot(slot)
+	slot, slotErr := p.takeSlot(ctx, slot)
+	if slotErr != nil {
+		p.mu.Lock()
+		delete(p.bundleChecks, hash)
+		if local {
+			p.localBundles--
+		} else if pb, ok := p.peers[peer]; ok && pb.validating > 0 {
+			pb.validating--
+		}
+		p.mu.Unlock()
+		return slotErr
+	}
 	err = p.checkUntilSettled(head, st, err, func(h *types.Header, st *state.StateDB) error {
 		coinFees := p.windowFees(h).of(classCoin)
-		live, err := bundleExecutableFees(st, coinFees, markers, bundleFees)
+		live, err := p.bundleExecutable(h, st, coinFees, b, markers, bundleFees, local)
 		if err != nil {
 			return err
 		}
@@ -1048,11 +1294,16 @@ func (p *Pool) addBundle(tx *types.Transaction, peer string) error {
 			return fmt.Errorf("%w: bundle takes %d gas, block gas limit %d", txpool.ErrGasLimit, gas, h.GasLimit)
 		}
 		liveFees = live
-		if verified {
+		v := p.verifier()
+		if verified || p.proofVerified(hash, v) {
 			return nil
 		}
+		if err := ghostpriv.VerifyBundleRoot(v, in, b.Proof); err != nil {
+			return err
+		}
 		verified = true
-		return ghostpriv.VerifyBundleRoot(p.verifier(), in, b.Proof)
+		p.markProofVerified(hash, v)
+		return nil
 	})
 	// The lock is held from here.
 	<-slot
@@ -1076,7 +1327,7 @@ func (p *Pool) addBundle(tx *types.Transaction, peer string) error {
 	if !ok {
 		peer = ""
 	}
-	p.insert(&entry{tx: tx, class: classBundle, markers: markers, bundleFees: bundleFees, liveFees: liveFees, peer: peer})
+	p.insert(&entry{tx: tx, class: classBundle, markers: markers, bundleFees: bundleFees, liveFees: liveFees, peer: peer, local: local})
 	p.bundles++
 	p.mu.Unlock()
 
@@ -1212,23 +1463,97 @@ func bundleExecutableFees(st *state.StateDB, coinFees classFees, markers []commo
 	return live, nil
 }
 
+// bundleExecutable validates that a bundle has at least one reveal with an
+// unspent marker, valid window fee, and eligible coin tree root before native
+// root proof verification runs.
+func (p *Pool) bundleExecutable(head *types.Header, st *state.StateDB, coinFees classFees, b *ghostpriv.Bundle, markers []common.Hash, bundleFees []*uint256.Int, local bool) ([]*uint256.Int, error) {
+	if err := bundleLive(st, markers); err != nil {
+		return nil, err
+	}
+	seen := make(map[common.Hash]struct{}, len(markers))
+	rootOK := make(map[common.Hash]bool)
+	live := make([]*uint256.Int, 0, len(markers))
+	var lookupErr error
+	for i, r := range b.Reveals {
+		m := markers[i]
+		if ghosttree.IsSpent(st, ghosttree.Coin, m) {
+			continue
+		}
+		if _, dup := seen[m]; dup {
+			continue
+		}
+		var paid *uint256.Int
+		if i < len(bundleFees) {
+			paid = bundleFees[i]
+		}
+		if coinFees.cur != nil && coinFees.match(paid) == nil {
+			continue
+		}
+		eligible, checked := rootOK[r.Root]
+		if !checked {
+			var err error
+			eligible, err = p.eligibleRoot(head, ghosttree.Coin, r.Root)
+			if err != nil {
+				if !local {
+					lookupErr = fmt.Errorf("%w: %x: %v", ErrRootLookup, r.Root, err)
+					eligible = false
+				} else {
+					eligible = p.ancestorHasRoot(head, ghosttree.Coin, r.Root)
+				}
+			}
+			rootOK[r.Root] = eligible
+		}
+		if !eligible {
+			continue
+		}
+		seen[m] = struct{}{}
+		if paid != nil {
+			live = append(live, paid)
+		}
+	}
+	if len(live) == 0 {
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		return nil, fmt.Errorf("%w: no unspent bundle reveal has an eligible root and window fee", ghostpriv.ErrBundleAllSkipped)
+	}
+	return live, nil
+}
+
+// ancestorHasRoot checks whether root appears on head's canonical ancestry for
+// local fallback when the tree-root index is unavailable.
+func (p *Pool) ancestorHasRoot(head *types.Header, kind ghosttree.Kind, root common.Hash) bool {
+	for cur := head; cur != nil; {
+		if r := ghosttree.HeaderRoot(cur, kind); r != nil && *r == root {
+			return true
+		}
+		if cur.Number.Sign() == 0 {
+			break
+		}
+		cur = p.chain.GetHeader(cur.ParentHash, cur.Number.Uint64()-1)
+	}
+	return false
+}
+
 // takeSlot returns the check slot of a transaction: slot when admission
 // took one for a remote transaction; else, for a local transaction, any
 // free one, else the one kept for local transactions, which no peer can
-// take, waiting for it.
-func (p *Pool) takeSlot(slot chan struct{}) chan struct{} {
+// take, waiting for it until ctx is cancelled.
+func (p *Pool) takeSlot(ctx context.Context, slot chan struct{}) (chan struct{}, error) {
 	if slot != nil {
-		return slot
+		return slot, nil
 	}
 	select {
 	case p.remoteSlots <- struct{}{}:
-		return p.remoteSlots
+		return p.remoteSlots, nil
 	default:
 		select {
 		case p.remoteSlots <- struct{}{}:
-			return p.remoteSlots
+			return p.remoteSlots, nil
 		case p.localSlot <- struct{}{}:
-			return p.localSlot
+			return p.localSlot, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
 }
@@ -1266,13 +1591,16 @@ func (p *Pool) refuse(hash common.Hash, peer string, err error) error {
 	if peer == "" || !failedProof(err) {
 		return err
 	}
-	b, ok := p.peers[peer]
-	if !ok {
-		return err
+	failed := p.peerFailedCount(peer) + 1
+	if b, ok := p.peers[peer]; ok {
+		b.failed = failed
 	}
-	b.failed++
-	if b.failed >= PeerMaxFailedProofs {
-		return fmt.Errorf("%w: peer %s, %d failed proofs: %w", ErrPeerFailLimit, peer, b.failed, err)
+	p.recordPenalty(peer, failed)
+	if subnet := p.peerSubnets[peer]; subnet != "" {
+		p.recordPenalty(subnet, failed)
+	}
+	if failed >= PeerMaxFailedProofs {
+		return fmt.Errorf("%w: peer %s, %d failed proofs: %w", ErrPeerFailLimit, peer, failed, err)
 	}
 	return err
 }
@@ -1305,7 +1633,7 @@ func (p *Pool) admit(hash common.Hash, fields revealFields, decodeErr error, siz
 	if _, ok := p.all[hash]; ok {
 		return nil, txpool.ErrAlreadyKnown
 	}
-	if decodeErr == nil && p.validating[key] == hash {
+	if _, ok := p.validating[hash]; ok {
 		return nil, txpool.ErrAlreadyKnown
 	}
 	b, err := p.charge(peer, hash)
@@ -1318,14 +1646,16 @@ func (p *Pool) admit(hash common.Hash, fields revealFields, decodeErr error, siz
 	if err := p.peerRoom(b, peer, size); err != nil {
 		return nil, err
 	}
-	if other, ok := p.validating[key]; ok {
-		return nil, fmt.Errorf("%w: marker %x taken by %x", ErrMarkerPending, key.marker, other)
-	}
 	if other, ok := p.markers[key]; ok {
 		return nil, fmt.Errorf("%w: marker %x held by %x", ErrMarkerPending, key.marker, other)
 	}
 	if err := p.cheapRules(fields); err != nil {
 		return nil, err
+	}
+	// Bound local concurrent reveal waiters so invalid RPC reveals cannot
+	// fill MaxReveals and lock out honest submissions.
+	if peer == "" && p.locals >= maxValidations {
+		return nil, ErrChecksBusy
 	}
 	// A local reveal is not refused for the places of remote reveals being
 	// checked, which may yet fail; the insertion checks the caps again.
@@ -1627,12 +1957,61 @@ func (p *Pool) remove(hash common.Hash) {
 // budget returns the budget of a peer, a full one for a peer not seen
 // before. The caller holds the lock.
 func (p *Pool) budget(peer string) *peerBudget {
+	now := p.currentTime()
 	b, ok := p.peers[peer]
 	if !ok {
-		b = &peerBudget{tokens: PeerRevealsPerBlock, announced: make(map[common.Hash]time.Time)}
+		if isRPCPeer(peer) {
+			p.evictRPCPeersLocked(now)
+			p.rpcPeers++
+		}
+		b = &peerBudget{
+			tokens:    PeerRevealsPerBlock,
+			announced: make(map[common.Hash]time.Time),
+			failed:    p.peerFailedCount(peer),
+			lastSeen:  now,
+		}
 		p.peers[peer] = b
+		return b
+	}
+	b.lastSeen = now
+	if isRPCPeer(peer) {
+		b.failed = p.activePenalty(peer)
 	}
 	return b
+}
+
+// evictRPCPeersLocked keeps remote RPC peer records bounded when inserting a
+// new RPC source by expiring idle entries past rpcPeerIdleTTL and, if still at
+// maxRPCPeers, evicting the oldest idle RPC record. Active records (holding or
+// validating entries) are never evicted. The caller holds the lock.
+func (p *Pool) evictRPCPeersLocked(now time.Time) {
+	if p.rpcPeers < maxRPCPeers {
+		return
+	}
+	var (
+		oldestKey  string
+		oldestTime time.Time
+	)
+	for id, b := range p.peers {
+		if !isRPCPeer(id) || b.held > 0 || b.validating > 0 || len(b.announced) > 0 {
+			continue
+		}
+		if now.Sub(b.lastSeen) >= rpcPeerIdleTTL {
+			delete(p.peers, id)
+			if p.rpcPeers > 0 {
+				p.rpcPeers--
+			}
+			continue
+		}
+		if oldestKey == "" || b.lastSeen.Before(oldestTime) {
+			oldestKey = id
+			oldestTime = b.lastSeen
+		}
+	}
+	if p.rpcPeers >= maxRPCPeers && oldestKey != "" {
+		delete(p.peers, oldestKey)
+		p.rpcPeers--
+	}
 }
 
 // announcedSize reports whether a transaction of type kind announced with
@@ -1701,6 +2080,9 @@ func (p *Pool) FilterAnnounced(peer string, kinds []byte, sizes []uint32, hashes
 			keep[i] = true
 			continue
 		}
+		if p.peerFailedCount(peer) >= PeerMaxFailedProofs {
+			continue
+		}
 		b := p.budget(peer)
 		if _, ok := b.announced[hash]; ok {
 			keep[i] = true
@@ -1716,12 +2098,24 @@ func (p *Pool) FilterAnnounced(peer string, kinds []byte, sizes []uint32, hashes
 	return keep
 }
 
-// DropPeer forgets a peer's budgets when it disconnects. The transactions
-// it delivered stay in the pool.
+// DropPeer clears ephemeral budgets of a disconnected peer while preserving
+// any failed-proof penalty (for both the peer ID and its bound subnet) until
+// peerPenaltyTTL expires. Held transactions stay in the pool without being
+// promoted to local=true.
 func (p *Pool) DropPeer(peer string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if b, ok := p.peers[peer]; ok && b.failed > 0 {
+		p.recordPenalty(peer, b.failed)
+		if subnet := p.peerSubnets[peer]; subnet != "" {
+			p.recordPenalty(subnet, b.failed)
+		}
+	}
+	if _, ok := p.peers[peer]; ok && isRPCPeer(peer) && p.rpcPeers > 0 {
+		p.rpcPeers--
+	}
 	delete(p.peers, peer)
+	delete(p.peerSubnets, peer)
 	for _, e := range p.all {
 		if e.peer == peer {
 			e.peer = ""
@@ -1902,10 +2296,27 @@ func (p *Pool) check(head *types.Header, st *state.StateDB, tx *types.Transactio
 	if err := p.checkRules(head, st, rv, genesis, local); err != nil {
 		return err
 	}
-	if err := p.verifier().VerifyReveal(rv.in, rv.proof); err != nil {
+	v := p.verifier()
+	hash := tx.Hash()
+	if p.proofVerified(hash, v) {
+		return nil
+	}
+	if err := v.VerifyReveal(rv.in, rv.proof); err != nil {
 		return fmt.Errorf("%w: %w", rv.errProof, err)
 	}
+	p.markProofVerified(hash, v)
 	return nil
+}
+
+// checkRulesOnly rechecks stateful rules of a reveal whose STARK proof has
+// already been verified, avoiding redundant native FFI work on head resets.
+func (p *Pool) checkRulesOnly(head *types.Header, st *state.StateDB, tx *types.Transaction, local bool) error {
+	genesis := p.chain.Genesis().Hash()
+	rv, err := decodeForCheck(tx, genesis)
+	if err != nil {
+		return err
+	}
+	return p.checkRules(head, st, rv, genesis, local)
 }
 
 // checkRules runs the reveal checks of check but the proof, steps 1 and 2.

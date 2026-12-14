@@ -70,7 +70,8 @@ type Ethereum struct {
 	config *ethconfig.Config
 
 	// Handlers
-	txPool *txpool.TxPool
+	txPool    *txpool.TxPool
+	ghostPool *ghostpool.Pool
 
 	blockchain         *core.BlockChain
 	handler            *handler
@@ -279,6 +280,7 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 	// beside the per-account legacy pool. A commit is an ordinary signed
 	// transaction and goes to the legacy pool.
 	ghostPool := ghostpool.New(eth.blockchain)
+	eth.ghostPool = ghostPool
 
 	// Ghost has no blob transactions, so there is no blob pool: blob
 	// transactions from peers or RPC are refused as an unsupported type.

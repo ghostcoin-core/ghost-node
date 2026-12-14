@@ -41,14 +41,15 @@ type GhostRestoreAPI struct {
 }
 
 // NewGhostRestoreAPI returns the restore reads over a restore server. Its
-// reads share the node's ghost read limits (ghostReads).
+// reads use the dedicated PIR restore limiter (ghostRestoreReads) so heavy PIR
+// queries cannot starve cheap ghost_* tree reads.
 func NewGhostRestoreAPI(server *ghostpir.BulkServer) *GhostRestoreAPI {
-	return &GhostRestoreAPI{server: server, limit: ghostReads}
+	return &GhostRestoreAPI{server: server, limit: ghostRestoreReads}
 }
 
-// ghostRestoreQueryCost is the page units of one PIR answer: it reads a whole
-// database once, so the node answers at most two at a time.
-const ghostRestoreQueryCost = ghostReadUnits / 2
+// ghostRestoreQueryCost is the unit cost of one PIR answer on
+// ghostRestoreReads: at most two PIR queries run concurrently.
+const ghostRestoreQueryCost = ghostRestoreUnits / 2
 
 var errNoRestoreServer = errors.New("restore server unavailable")
 
@@ -189,7 +190,7 @@ func (api *GhostRestoreAPI) RestoreQuery(ctx context.Context, entry hexutil.Uint
 		return nil, err
 	}
 	defer release()
-	answer, err := api.server.Query(restoreClient(ctx), int(entry), query)
+	answer, err := api.server.QueryContext(ctx, restoreClient(ctx), int(entry), query)
 	if err != nil {
 		return nil, restoreError(err)
 	}

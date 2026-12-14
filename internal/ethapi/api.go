@@ -2142,7 +2142,27 @@ func accountTxPrecheck(b Backend, tx *types.Transaction) error {
 	return txpool.ValidateCommit(tx)
 }
 
-var rpcSigBudgets = newSigBudgets(ghost.SigRPCConnBudget, ghost.SigRPCBudget, nil)
+const (
+	ghostStarkRPCConnBudget = 4
+	ghostStarkRPCBudget     = 16
+)
+
+var (
+	rpcSigBudgets     = newSigBudgets(ghost.SigRPCConnBudget, ghost.SigRPCBudget, nil)
+	rpcStarkBudgets   = newSigBudgets(ghostStarkRPCConnBudget, ghostStarkRPCBudget, nil)
+	errStarkRPCBudget = &limitError{"ghost proof submission rate exceeded"}
+)
+
+func isStarkRPCTx(tx *types.Transaction) bool {
+	if tx.IsGhostReveal() {
+		return true
+	}
+	switch tx.Type() {
+	case types.GhostBundleTxType, types.GhostPublicRootTxType, types.GhostBindingTxType:
+		return true
+	}
+	return false
+}
 
 // SubmitTransaction is a helper function that submits tx to txPool and logs a message.
 func SubmitTransaction(ctx context.Context, b Backend, tx *types.Transaction) (common.Hash, error) {
@@ -2163,6 +2183,12 @@ func SubmitTransaction(ctx context.Context, b Backend, tx *types.Transaction) (c
 		}
 		if !rpcSigBudgets.take(rpcSource(rpc.PeerInfoFromContext(ctx))) {
 			return common.Hash{}, txpool.ErrSignatureBudget
+		}
+	} else if isStarkRPCTx(tx) {
+		if info := rpc.PeerInfoFromContext(ctx); info.Transport == "http" || info.Transport == "ws" {
+			if !rpcStarkBudgets.take(rpcSource(info)) {
+				return common.Hash{}, errStarkRPCBudget
+			}
 		}
 	}
 	if err := b.SendTx(ctx, tx); err != nil {

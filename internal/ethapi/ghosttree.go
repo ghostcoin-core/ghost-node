@@ -94,9 +94,21 @@ type RPCMarkerPage struct {
 	Markers []common.Hash  `json:"markers"`
 }
 
+const (
+	// maxPageRootsResponse caps page roots returned in a single JSON-RPC call
+	// (~4.4 MiB JSON at 65,536 hashes, matching one ghosttree.TailPages step)
+	// so callers cannot trigger a ~70 MiB response in one RPC.
+	maxPageRootsResponse = ghosttree.TailPages
+
+	// pageRootsUnitCost charges four read units for page-root queries, bounding
+	// concurrent full-tree root reads without starving single-page reads.
+	pageRootsUnitCost = 4
+)
+
 var (
-	errNoTreeHistory = errors.New("tree history unavailable")
-	errNoMarkerRoots = errors.New("a list of spent markers has no page roots")
+	errNoTreeHistory    = errors.New("tree history unavailable")
+	errNoMarkerRoots    = errors.New("a list of spent markers has no page roots")
+	errPageRootsTooMany = errors.New("too many page roots for one call; use ghost_getPageRootTail or PIR restore")
 )
 
 // GetTreePage returns one whole page as of the anchor block. For a tree kind
@@ -148,10 +160,11 @@ func rpcTreePage(p *ghosttree.TreePage) *RPCTreePage {
 	return out
 }
 
-// GetPageRootTail returns the page roots of a tree (kind "coin" or "data")
-// as of the anchor block from page start to the last page with a leaf. start
-// must be a multiple of 65,536 pages below the pages of a full tree; a start
-// past the last page gives an empty list.
+// GetPageRootTail returns up to maxPageRootsResponse (65,536) page roots of a
+// tree (kind "coin" or "data") as of the anchor block starting at page start.
+// start must be a multiple of 65,536 pages below the pages of a full tree; a
+// start past the last page gives an empty list. Callers needing more pages
+// paginate by advancing start by 65,536.
 func (api *GhostAPI) GetPageRootTail(ctx context.Context, kind TreeKind, treeIndex hexutil.Uint64, start hexutil.Uint64, anchorHash common.Hash) ([]common.Hash, error) {
 	if api.history == nil {
 		return nil, errNoTreeHistory
@@ -159,12 +172,19 @@ func (api *GhostAPI) GetPageRootTail(ctx context.Context, kind TreeKind, treeInd
 	if start > math.MaxUint32 {
 		return nil, fmt.Errorf("%w: page %d", ghosttree.ErrTailStart, uint64(start))
 	}
-	release, err := api.limit.acquire(ctx, 1)
+	release, err := api.limit.acquire(ctx, pageRootsUnitCost)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	return api.history.PageRootTail(ghosttree.Kind(kind), uint64(treeIndex), uint32(start), anchorHash)
+	roots, err := api.history.PageRootTail(ghosttree.Kind(kind), uint64(treeIndex), uint32(start), anchorHash)
+	if err != nil {
+		return nil, err
+	}
+	if len(roots) > maxPageRootsResponse {
+		roots = roots[:maxPageRootsResponse]
+	}
+	return roots, nil
 }
 
 // GetPageSet returns whole pages of a tree (kind "coin" or "data") as of the
@@ -201,7 +221,8 @@ func (api *GhostAPI) GetPageSet(ctx context.Context, kind TreeKind, treeIndex he
 }
 
 // GetPageRoots returns the page roots of a tree as of the anchor block, of
-// pages 0 to the last page with a leaf. A marker list has none.
+// pages 0 to the last page with a leaf, capped at maxPageRootsResponse
+// (65,536) roots per call. A marker list has none.
 func (api *GhostAPI) GetPageRoots(ctx context.Context, kind TreeKind, treeIndex hexutil.Uint64, anchorHash common.Hash) ([]common.Hash, error) {
 	if api.history == nil {
 		return nil, errNoTreeHistory
@@ -209,10 +230,17 @@ func (api *GhostAPI) GetPageRoots(ctx context.Context, kind TreeKind, treeIndex 
 	if ghosttree.Kind(kind).IsMarkers() {
 		return nil, fmt.Errorf("%w: %v", errNoMarkerRoots, ghosttree.Kind(kind))
 	}
-	release, err := api.limit.acquire(ctx, 1)
+	release, err := api.limit.acquire(ctx, pageRootsUnitCost)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	return api.history.PageRoots(ghosttree.Kind(kind), uint64(treeIndex), anchorHash)
+	roots, err := api.history.PageRoots(ghosttree.Kind(kind), uint64(treeIndex), anchorHash)
+	if err != nil {
+		return nil, err
+	}
+	if len(roots) > maxPageRootsResponse {
+		return nil, fmt.Errorf("%w: %d roots exceed limit %d", errPageRootsTooMany, len(roots), maxPageRootsResponse)
+	}
+	return roots, nil
 }

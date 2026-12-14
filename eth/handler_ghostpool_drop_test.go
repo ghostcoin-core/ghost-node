@@ -30,6 +30,7 @@ import (
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/ethereum/go-ethereum/rpc"
 )
 
 // failingGhostPool is a reveal pool that refuses every transaction with the
@@ -175,5 +176,34 @@ func TestHandlerDropsPeerAtFailedProofLimit(t *testing.T) {
 	defer pool.mu.Unlock()
 	if pool.added[viaBroadcast.ID()] != 1 || pool.added[viaReply.ID()] != 1 {
 		t.Fatalf("pool handed %d and %d transactions, want one from each peer", pool.added[viaBroadcast.ID()], pool.added[viaReply.ID()])
+	}
+}
+
+func TestRemoteRPCPeerClassification(t *testing.T) {
+	makeInfo := func(transport, remote, fwd string) rpc.PeerInfo {
+		var info rpc.PeerInfo
+		info.Transport = transport
+		info.RemoteAddr = remote
+		info.HTTP.ForwardedFor = fwd
+		return info
+	}
+	for _, tc := range []struct {
+		name   string
+		info   rpc.PeerInfo
+		remote bool
+		peer   string
+	}{
+		{"in-process", rpc.PeerInfo{}, false, ""},
+		{"ipc", makeInfo("ipc", "", ""), false, ""},
+		{"loopback http no proxy", makeInfo("http", "127.0.0.1:4444", ""), false, ""},
+		{"loopback http with proxy xff", makeInfo("http", "127.0.0.1:4444", "10.0.0.1, 198.51.100.7"), true, "rpc:198.51.100.7"},
+		{"loopback ws with ipv6 proxy xff", makeInfo("ws", "[::1]:5555", "2001:db8:cafe:beef::42"), true, "rpc:2001:db8:cafe:beef::/64"},
+		{"remote ipv4 ignores xff", makeInfo("http", "203.0.113.5:1234", "198.51.100.7"), true, "rpc:203.0.113.5"},
+		{"remote ipv6 normalized to /64", makeInfo("http", "[2001:db8:1:2:aaaa::9]:443", ""), true, "rpc:2001:db8:1:2::/64"},
+	} {
+		remote, peer := remoteRPCPeer(tc.info)
+		if remote != tc.remote || peer != tc.peer {
+			t.Errorf("%s: got (%v, %q), want (%v, %q)", tc.name, remote, peer, tc.remote, tc.peer)
+		}
 	}
 }

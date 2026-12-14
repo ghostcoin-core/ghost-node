@@ -256,7 +256,12 @@ func (db *Database) rowProduct(acc *accumulator, r int, v [][]uint64, dst []uint
 
 // parallel runs f over [0, n) split into contiguous ranges, one per CPU.
 func parallel(n int, f func(lo, hi int)) {
-	workers := min(runtime.GOMAXPROCS(0), n)
+	parallelWorkers(n, runtime.GOMAXPROCS(0), f)
+}
+
+// parallelWorkers runs f over [0, n) split across at most maxWorkers workers.
+func parallelWorkers(n, maxWorkers int, f func(lo, hi int)) {
+	workers := min(max(1, maxWorkers), n)
 	if workers <= 1 {
 		f(0, n)
 		return

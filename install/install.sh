@@ -1477,7 +1477,11 @@ public_config() {
 	v_line="HTTPVirtualHosts = [\"localhost\", \"$public_name\"]"
 	v_old=0
 	[ "$(grep '^HTTPVirtualHosts = ' "$config")" = "$v_line" ] || v_old=1
-	[ "$m_old" = 1 ] || [ "$v_old" = 1 ] || return 0
+	nl_old=0
+	grep -q '^NoLocals = true$' "$config" || nl_old=1
+	[ "$m_old" = 1 ] || [ "$v_old" = 1 ] || [ "$nl_old" = 1 ] || return 0
+	in_txpool=0
+	has_txpool=0
 	while IFS= read -r v_text || [ -n "$v_text" ]; do
 		case "$v_text" in
 		'HTTPVirtualHosts = '*) continue ;;
@@ -1485,9 +1489,25 @@ public_config() {
 			printf '%s\n%s\n' "$m_line" "$v_line"
 			continue
 			;;
+		'[Eth.TxPool]')
+			has_txpool=1
+			in_txpool=1
+			printf '%s\n' "$v_text"
+			printf 'NoLocals = true\n'
+			continue
+			;;
+		'['*)
+			in_txpool=0
+			;;
+		'NoLocals = '*)
+			[ "$in_txpool" = 1 ] && continue
+			;;
 		esac
 		printf '%s\n' "$v_text"
 	done <"$config" >"$config.new" || public_fail "set the public name" "could not rewrite $config"
+	if [ "$has_txpool" = 0 ]; then
+		printf '\n[Eth.TxPool]\nNoLocals = true\n' >>"$config.new" || public_fail "set the public name" "could not rewrite $config"
+	fi
 	mv -f "$config.new" "$config"
 	config_changed=1
 	[ "$m_old" = 0 ] ||

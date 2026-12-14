@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -218,7 +219,7 @@ func (h *History) PageRoots(kind Kind, treeIndex uint64, anchor common.Hash) ([]
 	if err != nil {
 		return nil, err
 	}
-	return v.roots, nil
+	return slices.Clone(v.roots), nil
 }
 
 // PageRootTail returns the page roots of a tree as of the anchor block from
@@ -246,7 +247,7 @@ func (h *History) PageRootTail(kind Kind, treeIndex uint64, start uint32, anchor
 	if uint64(start) >= uint64(len(v.roots)) {
 		return []common.Hash{}, nil
 	}
-	return v.roots[start:], nil
+	return slices.Clone(v.roots[start:]), nil
 }
 
 // PageSet returns whole pages of a tree as of the anchor block, each read
@@ -310,9 +311,14 @@ func (h *History) view(kind Kind, treeIndex uint64, anchor common.Hash) (*treeVi
 	if !kind.valid() {
 		return nil, ErrUnknownKind
 	}
+	key := viewKey{kind: kind, treeIndex: treeIndex, anchor: anchor}
 	number, header, err := h.canonicalHeader(anchor)
 	if err != nil {
+		h.removeCachedView(key)
 		return nil, err
+	}
+	if cached := h.cachedView(key); cached != nil {
+		return cached, nil
 	}
 	count, err := h.countAt(kind, treeIndex, number)
 	if err != nil {
@@ -348,7 +354,9 @@ func (h *History) view(kind Kind, treeIndex uint64, anchor common.Hash) (*treeVi
 	if got := rootFromPageRoots(h.p, kind, roots); got != *want {
 		return nil, fmt.Errorf("%w: %v tree %d at block %d: %x, header %x", ErrRootMismatch, kind, treeIndex, header.Number, got, *want)
 	}
-	return &treeView{count: count, roots: roots}, nil
+	v := &treeView{count: count, roots: roots}
+	h.storeView(key, v)
+	return v, nil
 }
 
 // canonicalHeader returns the number and header of a block on the canonical

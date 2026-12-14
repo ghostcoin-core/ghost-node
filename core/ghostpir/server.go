@@ -1,8 +1,10 @@
 package ghostpir
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
+	"runtime"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -34,7 +36,19 @@ func (s *Server) Shape() Shape { return s.db.shape }
 // requester used only in the log. A query of another shape or snapshot is
 // refused before any work.
 func (s *Server) Answer(client string, query []byte) ([]byte, error) {
-	start := time.Now()
+	return s.AnswerContext(context.Background(), client, query)
+}
+
+// AnswerContext computes the answer to a query from client while honoring
+// ctx cancellation between row products and capping worker concurrency to
+// avoid starving block validation and peer handling.
+func (s *Server) AnswerContext(ctx context.Context, client string, query []byte) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	shape := s.db.shape
 	snapshot := hex.EncodeToString(shape.Seed[:8])
 	b, err := decodeQuery(shape, query)
@@ -42,16 +56,34 @@ func (s *Server) Answer(client string, query []byte) ([]byte, error) {
 		s.log.Debug("Refused PIR query", "snapshot", snapshot, "client", client, "query", len(query), "err", err)
 		return nil, err
 	}
+	return s.answerDecoded(ctx, client, len(query), b)
+}
+
+func (s *Server) answerDecoded(ctx context.Context, client string, queryLen int, b [][]uint64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	start := time.Now()
+	shape := s.db.shape
+	snapshot := hex.EncodeToString(shape.Seed[:8])
 	ans := make([]uint32, shape.Rows*N)
-	parallel(shape.Rows, func(lo, hi int) {
+	// Leave at least half the CPUs free for consensus, P2P and cheap RPCs.
+	workers := max(1, runtime.GOMAXPROCS(0)/2)
+	parallelWorkers(shape.Rows, workers, func(lo, hi int) {
 		acc := newAccumulator()
 		for r := lo; r < hi; r++ {
+			if r&15 == 0 && ctx.Err() != nil {
+				return
+			}
 			s.db.rowProduct(acc, r, b, ans[r*N:(r+1)*N])
 		}
 	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	out := encodeAnswer(shape.Seed, shape.Rows, s.db.hint, ans)
 	s.log.Debug("Answered PIR query", "snapshot", snapshot, "client", client,
-		"query", len(query), "answer", len(out), "elapsed", common.PrettyDuration(time.Since(start)))
+		"query", queryLen, "answer", len(out), "elapsed", common.PrettyDuration(time.Since(start)))
 	return out, nil
 }
 
@@ -69,17 +101,44 @@ func EntryShape(h *SnapshotHeader, i int) (Shape, error) {
 
 // Query answers a PIR query to the database of entry i of the snapshot
 // served (the hint buckets and overflow entries of a tree, its notes, its
-// witness or lookup records, or a marker list), as Server.Answer does. The
-// request is charged to client's budget before anything else: one past it is
-// refused with ErrClientBudget or ErrTotalBudget and no work is done. A
-// query made under another snapshot's seed is refused (ErrStaleSnapshot).
+// witness or lookup records, or a marker list), as Server.Answer does.
 func (s *BulkServer) Query(client string, i int, query []byte) ([]byte, error) {
-	st, err := s.state(client, "query")
-	if err != nil {
+	return s.QueryContext(context.Background(), client, i, query)
+}
+
+// QueryContext answers a PIR query while honoring ctx cancellation. The
+// per-client budget is checked and charged first, then the snapshot, entry
+// and query wire shape are validated before charging the shared global budget
+// so malformed queries cannot exhaust the server budget for other clients.
+func (s *BulkServer) QueryContext(ctx context.Context, client string, i int, query []byte) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	gen, err := s.budget.chargeClient(client)
+	if err != nil {
+		s.log.Debug("Refused PIR restore request", "client", client, "request", "query", "err", err)
+		return nil, err
+	}
+	st := s.cur.Load()
+	if st == nil {
+		return nil, ErrNoSnapshot
 	}
 	if i < 0 || i >= len(st.servers) || st.servers[i] == nil {
 		return nil, fmt.Errorf("%w: entry %d of %d", ErrNoDatabase, i, len(st.servers))
 	}
-	return st.servers[i].Answer(client, query)
+	srv := st.servers[i]
+	b, err := decodeQuery(srv.db.shape, query)
+	if err != nil {
+		snapshot := hex.EncodeToString(srv.db.shape.Seed[:8])
+		srv.log.Debug("Refused PIR query", "snapshot", snapshot, "client", client, "query", len(query), "err", err)
+		return nil, err
+	}
+	if err := s.budget.commitTotal(client, gen); err != nil {
+		s.log.Debug("Refused PIR restore request", "client", client, "request", "query", "err", err)
+		return nil, err
+	}
+	return srv.answerDecoded(ctx, client, len(query), b)
 }

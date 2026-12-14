@@ -1,6 +1,7 @@
 package ghostpir
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -401,5 +402,81 @@ func TestBulkServerServesTopsAndBlocksAfterSnapshot(t *testing.T) {
 	bi := headerEntry(t, old, HintBucketTable, ghosttree.Coin)
 	if _, err := pirRead(t, srv, "wallet", old, bi, 0); !errors.Is(err, ErrStaleSnapshot) {
 		t.Fatalf("query under the replaced snapshot: %v, want %v", err, ErrStaleSnapshot)
+	}
+}
+
+func TestBulkServerMalformedQueriesDoNotSpendTotalBudget(t *testing.T) {
+	c, _ := bulkTestChain(t)
+	srv, _ := newTestBulkServer(t, c, Budget{Window: time.Minute, PerClient: 3, Total: 3})
+	if err := srv.Update(c.headers[23]); err != nil {
+		t.Fatal(err)
+	}
+	// An attacker sends 3 malformed queries (exhausting its own PerClient cap),
+	// then a fourth malformed query hits ErrClientBudget. None of them may burn
+	// the shared Total budget needed by honest clients.
+	for i := 0; i < 3; i++ {
+		if _, err := srv.Query("attacker", 0, []byte{1, 2, 3}); err == nil {
+			t.Fatalf("malformed query %d succeeded", i)
+		}
+	}
+	if _, err := srv.Query("attacker", 0, []byte{1, 2, 3}); !errors.Is(err, ErrClientBudget) {
+		t.Fatalf("4th malformed query: got %v, want %v", err, ErrClientBudget)
+	}
+	if a, total := srv.budget.used("attacker"); a != 3 || total != 0 {
+		t.Fatalf("malformed queries charged attacker=%d total=%d, want 3, 0", a, total)
+	}
+	// An honest client still has the full global budget available.
+	hd, err := srv.Header("honest")
+	if err != nil {
+		t.Fatalf("honest header refused after attacker malformed flood: %v", err)
+	}
+	bi := headerEntry(t, hd, HintBucketTable, ghosttree.Coin)
+	if _, err := pirRead(t, srv, "honest", hd, bi, 0); err != nil {
+		t.Fatalf("honest PIR read refused after attacker malformed flood: %v", err)
+	}
+
+	// Cancelled context stops QueryContext immediately without charging.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := srv.QueryContext(ctx, "honest", bi, []byte{1, 2, 3}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled QueryContext: got %v, want %v", err, context.Canceled)
+	}
+}
+
+func TestBudgeterWindowRolloverRevalidatesClientAndBoundsMap(t *testing.T) {
+	b, err := newBudgeter(Budget{Window: time.Minute, PerClient: 1, Total: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_800_000_000, 0)
+	b.now = func() time.Time { return now }
+
+	// Client reserves in window 1.
+	gen1, err := b.chargeClient("c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another caller triggers window 2 rollover, and c1 spends its window 2 budget.
+	now = now.Add(time.Minute)
+	if err := b.charge("other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.charge("c1"); err != nil {
+		t.Fatal(err)
+	}
+	// Committing c1's stale window-1 reservation must fail with ErrClientBudget in window 2.
+	if err := b.commitTotal("c1", gen1); !errors.Is(err, ErrClientBudget) {
+		t.Fatalf("cross-window commitTotal: got %v, want %v", err, ErrClientBudget)
+	}
+
+	// Malformed queries from thousands of distinct clients keep g.clients bounded by Total
+	// and never grow badClients past its LRU cap.
+	for i := 0; i < 2000; i++ {
+		if _, err := b.chargeClient(string(rune('a'+(i%26))) + "-" + time.Duration(i).String()); err != nil {
+			t.Fatalf("chargeClient %d: %v", i, err)
+		}
+	}
+	if len(b.clients) > b.budget.Total {
+		t.Fatalf("clients map grew past Total: %d > %d", len(b.clients), b.budget.Total)
 	}
 }

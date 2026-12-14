@@ -30,6 +30,11 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 )
 
+// maxFirstMsgSize caps the first post-handshake frame (protocol handshake or
+// record request) before peer admission so unauthenticated connections cannot
+// trigger multi-megabyte frame reads.
+const maxFirstMsgSize = 64 * 1024
+
 // qsconnTransport is the transport of every peer connection. It wraps a
 // qsconn connection with locks and read/write deadlines.
 type qsconnTransport struct {
@@ -69,7 +74,7 @@ func (t *qsconnTransport) ReadMsg() (Msg, error) {
 		t.first = nil
 		return msg, nil
 	}
-	return t.readMsg(frameReadTimeout)
+	return t.readMsg(frameReadTimeout, 0)
 }
 
 // peekMsg reads the first message after the handshake, waiting at most
@@ -81,7 +86,7 @@ func (t *qsconnTransport) peekMsg() (Msg, error) {
 	if t.first != nil {
 		return *t.first, nil
 	}
-	msg, err := t.readMsg(handshakeTimeout)
+	msg, err := t.readMsg(handshakeTimeout, maxFirstMsgSize)
 	if err != nil {
 		return msg, err
 	}
@@ -89,10 +94,22 @@ func (t *qsconnTransport) peekMsg() (Msg, error) {
 	return msg, nil
 }
 
-func (t *qsconnTransport) readMsg(timeout time.Duration) (Msg, error) {
+func (t *qsconnTransport) readHandshakeMsg() (Msg, error) {
+	t.rmu.Lock()
+	defer t.rmu.Unlock()
+
+	if t.first != nil {
+		msg := *t.first
+		t.first = nil
+		return msg, nil
+	}
+	return t.readMsg(handshakeTimeout, maxFirstMsgSize)
+}
+
+func (t *qsconnTransport) readMsg(timeout time.Duration, maxSize uint32) (Msg, error) {
 	var msg Msg
 	t.conn.SetReadDeadline(time.Now().Add(timeout))
-	code, data, wireSize, err := t.conn.Read()
+	code, data, wireSize, err := t.conn.ReadLimited(maxSize)
 	if err == nil {
 		// qsconn returns a fresh buffer for every frame.
 		msg = Msg{
@@ -145,6 +162,10 @@ func (t *qsconnTransport) close(err error) {
 	t.conn.Close()
 }
 
+type handshakeMsgReader struct{ t *qsconnTransport }
+
+func (r handshakeMsgReader) ReadMsg() (Msg, error) { return r.t.readHandshakeMsg() }
+
 // doProtoHandshake exchanges the protocol handshake. The ID field carries the
 // 32-byte node ID; frames are not compressed.
 func (t *qsconnTransport) doProtoHandshake(our *protoHandshake) (their *protoHandshake, err error) {
@@ -154,7 +175,7 @@ func (t *qsconnTransport) doProtoHandshake(our *protoHandshake) (their *protoHan
 	// as the error so it can be tracked elsewhere.
 	werr := make(chan error, 1)
 	go func() { werr <- Send(t, handshakeMsg, our) }()
-	if their, err = readProtocolHandshake(t); err != nil {
+	if their, err = readProtocolHandshake(handshakeMsgReader{t}); err != nil {
 		<-werr // make sure the write terminates too
 		return nil, err
 	}

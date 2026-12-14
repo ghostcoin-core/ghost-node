@@ -102,8 +102,18 @@ func newGhostReadLimiter(units int64, rate, burst float64, wait time.Duration, s
 	}
 }
 
-// ghostReads is the limit of every ghost namespace read of the node.
+// ghostReads is the limit of every ghost namespace tree/bucket/escrow read.
 var ghostReads = newGhostReadLimiter(ghostReadUnits, ghostReadRate, ghostReadBurst, ghostReadWait, ghostReadSources, nil)
+
+// ghostRestoreReads is a dedicated limiter for PIR restore calls so heavy PIR
+// scans cannot consume ghostReadUnits and starve cheap ghost_* tree reads.
+const (
+	ghostRestoreUnits = 4
+	ghostRestoreRate  = 16
+	ghostRestoreBurst = 32
+)
+
+var ghostRestoreReads = newGhostReadLimiter(ghostRestoreUnits, ghostRestoreRate, ghostRestoreBurst, ghostReadWait, ghostReadSources, nil)
 
 // reserve takes cost tokens of a source's rate and returns how long the read
 // must wait for them; false when that is longer than the limiter's wait, and

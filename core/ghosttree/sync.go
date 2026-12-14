@@ -105,6 +105,7 @@ func (h *History) Sync(head *types.Header, records RecordsFunc) error {
 	}
 	h.lock.Lock()
 	defer h.lock.Unlock()
+	defer h.clearCache()
 
 	err := h.sync(head, records, false)
 	if errors.Is(err, errStaleHistory) {
@@ -350,7 +351,11 @@ func (h *History) Unwind(hash common.Hash) error {
 	if err != nil {
 		return err
 	}
-	return batch.Write()
+	if err := batch.Write(); err != nil {
+		return err
+	}
+	h.clearCache()
+	return nil
 }
 
 // covers checks that the history holds the canonical anchor at number: its

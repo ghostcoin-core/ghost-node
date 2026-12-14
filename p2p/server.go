@@ -212,7 +212,15 @@ type Server struct {
 
 	// State of run loop and listenLoop.
 	inboundHistory expHeap
+
+	// Concurrent pending inbound handshake count per non-LAN IPv4 / IPv6 /64
+	// subnet so one attacker subnet cannot fill all accept slots before peer
+	// admission.
+	pendingMu    sync.Mutex
+	pendingByKey map[string]int
 }
+
+const maxPendingInboundPerSubnet = 4
 
 type peerOpFunc func(map[enode.ID]*Peer)
 
@@ -844,6 +852,46 @@ func (srv *Server) listenLoop() {
 	}
 }
 
+// inboundThrottleKey normalizes an IP for inbound throttling and pending
+// handshake caps: IPv4 addresses whole, IPv6 addresses by their /64 prefix
+// so a single host cannot bypass throttling by cycling interface identifiers.
+func inboundThrottleKey(addr netip.Addr) string {
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	if p, err := addr.WithZone("").Prefix(64); err == nil {
+		return p.String()
+	}
+	return addr.String()
+}
+
+func (srv *Server) acquirePendingInbound(remoteIP netip.Addr) (func(), error) {
+	if !remoteIP.IsValid() || netutil.AddrIsLAN(remoteIP) {
+		return func() {}, nil
+	}
+	key := inboundThrottleKey(remoteIP)
+	srv.pendingMu.Lock()
+	if srv.pendingByKey == nil {
+		srv.pendingByKey = make(map[string]int)
+	}
+	if srv.pendingByKey[key] >= maxPendingInboundPerSubnet {
+		srv.pendingMu.Unlock()
+		return nil, errors.New("too many pending handshakes from subnet")
+	}
+	srv.pendingByKey[key]++
+	srv.pendingMu.Unlock()
+	return func() {
+		srv.pendingMu.Lock()
+		if srv.pendingByKey[key] <= 1 {
+			delete(srv.pendingByKey, key)
+		} else {
+			srv.pendingByKey[key]--
+		}
+		srv.pendingMu.Unlock()
+	}, nil
+}
+
 func (srv *Server) checkInboundConn(remoteIP netip.Addr) error {
 	if !remoteIP.IsValid() {
 		// This case happens for internal test connections without remote address.
@@ -853,13 +901,14 @@ func (srv *Server) checkInboundConn(remoteIP netip.Addr) error {
 	if srv.NetRestrict != nil && !srv.NetRestrict.ContainsAddr(remoteIP) {
 		return errors.New("not in netrestrict list")
 	}
-	// Reject Internet peers that try too often.
+	// Reject Internet peers that try too often (keyed by IPv4 or IPv6 /64).
 	now := srv.clock.Now()
 	srv.inboundHistory.expire(now, nil)
-	if !netutil.AddrIsLAN(remoteIP) && srv.inboundHistory.contains(remoteIP.String()) {
+	key := inboundThrottleKey(remoteIP)
+	if !netutil.AddrIsLAN(remoteIP) && srv.inboundHistory.contains(key) {
 		return errors.New("too many attempts")
 	}
-	srv.inboundHistory.add(remoteIP.String(), now.Add(inboundThrottleTime))
+	srv.inboundHistory.add(key, now.Add(inboundThrottleTime))
 	return nil
 }
 
@@ -887,6 +936,13 @@ func (srv *Server) setupConn(c *conn, dialDest *enode.Node) error {
 	srv.lock.Unlock()
 	if !running {
 		return errServerStopped
+	}
+	if c.is(inboundConn) {
+		releasePending, err := srv.acquirePendingInbound(netutil.AddrAddr(c.fd.RemoteAddr()))
+		if err != nil {
+			return err
+		}
+		defer releasePending()
 	}
 
 	if err := srv.doEncHandshake(c, dialDest); err != nil {

@@ -527,6 +527,7 @@ func (h *handler) runEthPeer(peer *eth.Peer, handler eth.Handler) error {
 		return err
 	}
 	defer h.unregisterPeer(peer.ID())
+	(*ethHandler)(h).bindPeerSubnet(peer)
 
 	p := h.peers.peer(peer.ID())
 	if p == nil {

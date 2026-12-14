@@ -30,7 +30,46 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/p2p"
 	"github.com/ethereum/go-ethereum/p2p/enode"
+	"github.com/ethereum/go-ethereum/p2p/netutil"
 )
+
+type peerSubnetBinder interface {
+	BindPeerSubnet(peer, subnet string)
+}
+
+func peerSubnet(peer *eth.Peer) string {
+	if peer == nil || peer.Peer == nil {
+		return ""
+	}
+	addr := netutil.AddrAddr(peer.RemoteAddr())
+	if !addr.IsValid() {
+		return ""
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() {
+		return ""
+	}
+	if addr.Is4() {
+		return "ip:" + addr.String()
+	}
+	if p, err := addr.WithZone("").Prefix(64); err == nil {
+		return "ip:" + p.String()
+	}
+	return "ip:" + addr.String()
+}
+
+func (h *ethHandler) bindPeerSubnet(peer *eth.Peer) {
+	if h.ghostpool == nil || peer == nil {
+		return
+	}
+	binder, ok := h.ghostpool.(peerSubnetBinder)
+	if !ok {
+		return
+	}
+	if subnet := peerSubnet(peer); subnet != "" {
+		binder.BindPeerSubnet(peer.ID(), subnet)
+	}
+}
 
 // ethHandler implements the eth.Backend interface to handle the various network
 // packets that are sent as replies or broadcasts.
@@ -71,6 +110,7 @@ func (h *ethHandler) Handle(peer *eth.Peer, packet eth.Packet) error {
 		return h.handleBlockBroadcast(peer, packet.Block, packet.TD)
 
 	case *eth.NewPooledTransactionHashesPacket:
+		h.bindPeerSubnet(peer)
 		kinds, sizes, hashes := h.filterRevealAnnounces(peer.ID(), packet.Types, packet.Sizes, packet.Hashes)
 		kinds, sizes, hashes = h.filterAccountAnnounces(peer.ID(), kinds, sizes, hashes)
 		return h.txFetcher.Notify(peer.ID(), kinds, sizes, hashes)
@@ -191,9 +231,10 @@ func (h *ethHandler) addRevealsFromPeer(peer *eth.Peer, txs []*types.Transaction
 	if h.ghostpool == nil {
 		return
 	}
+	h.bindPeerSubnet(peer)
 	var reveals []*types.Transaction
 	for _, tx := range txs {
-		if tx.IsGhostReveal() || tx.Type() == types.GhostBundleTxType {
+		if tx.IsGhostReveal() || tx.Type() == types.GhostBundleTxType || tx.Type() == types.GhostPublicRootTxType {
 			reveals = append(reveals, tx)
 		}
 	}
