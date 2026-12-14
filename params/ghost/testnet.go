@@ -34,13 +34,13 @@ const (
 	TestNetChainID = InternalNetChainID + 1
 
 	// TestNetTimestamp is the fixed genesis time of the public test network,
-	// 2026-11-29 17:00:00 UTC. It must lie in the past: block 1 must be
+	// 2026-12-14 14:00:00 UTC. It must lie in the past: block 1 must be
 	// later than its parent and no more than FutureDrift ahead of the clock,
 	// so a future genesis time leaves every miner waiting until that time.
 	// It must also lie close to the network's start: ASERT measures each
 	// block's lag from this time, and every half-life (an hour) of lag at
 	// the first blocks halves the difficulty, down to the minimum.
-	TestNetTimestamp = 1_795_971_600
+	TestNetTimestamp = 1_797_256_800
 
 	// TestNetExtraData is the extra data of the public test network's first
 	// block. A header carries no chain ID, so this is what keeps its first
@@ -71,7 +71,7 @@ var (
 )
 
 // TestNetGenesisHash is the hash of the public test network's first block.
-var TestNetGenesisHash = common.HexToHash("0x55e21eefc811cd2a463619c39284ded25eec129124ce02a6326f864bcc3e03eb")
+var TestNetGenesisHash = common.HexToHash("0x7c89bbc7eaa62e1924c31cad47fa0d00228bd1c88af64a720ce7882e2783605f")
 
 // TestNetBootnodes are the seed nodes of the public test network, the
 // bootstrap nodes a node uses when neither --bootnodes nor the config file
