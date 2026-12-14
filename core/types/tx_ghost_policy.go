@@ -37,7 +37,7 @@ const (
 
 	// GhostPolicyRevealPayloadSize is the length of a policy reveal's
 	// payload.
-	GhostPolicyRevealPayloadSize = 1_311_450
+	GhostPolicyRevealPayloadSize = 1_639_130
 
 	// GhostPolicyRevealEnvelopeSize is the length of a policy reveal's
 	// envelope, the type byte and the payload.
@@ -47,7 +47,7 @@ const (
 	// from the block gas pool: 16 per envelope byte, 21,000, the verification
 	// charge of 440,000 and the slot opening of 160,000 (spec 10, section
 	// 10).
-	GhostPolicyRevealGas = 21_604_216
+	GhostPolicyRevealGas = 26_847_096
 )
 
 // GhostPolicyRevealTx is the payload of a policy reveal, kept as its exact

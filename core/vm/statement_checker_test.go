@@ -32,9 +32,9 @@ import (
 // checkerGenesis is the genesis hash the tests' block contexts carry.
 var checkerGenesis = common.HexToHash("0x9e6e515e000000000000000000000000000000000000000000000000000000aa")
 
-// checkerFullGas is the gas of a call with an input of 948,321 bytes:
-// 430,000 plus 3 for each of its 29,636 words.
-const checkerFullGas = 518_908
+// checkerFullGas is the gas of a call with an input of 1,411,169 bytes:
+// 430,000 plus 3 for each of its 44,100 words.
+const checkerFullGas = 562_300
 
 // useStubVerifier makes the stub verifier the active one for the test.
 func useStubVerifier(t *testing.T) {
@@ -327,14 +327,14 @@ func TestStatementCheckerRefusesBadCalls(t *testing.T) {
 
 // TestStatementCheckerGas checks the gas of spec 10, section 9.3: 430,000
 // plus 3 per 32-byte word of the input, charged before the proof is checked,
-// the same for a proof that verifies and one that does not, 518,908 for the
-// input of 948,321 bytes; with less gas the call runs out of gas.
+// the same for a proof that verifies and one that does not, 562,300 for the
+// input of 1,411,169 bytes; with less gas the call runs out of gas.
 func TestStatementCheckerGas(t *testing.T) {
 	useStubVerifier(t)
 	if ghost.PreimageVerifyGas != 430_000 || ghost.StatementCheckerWordGas != 3 {
 		t.Fatalf("PREIMAGE_VERIFY_GAS %d, word gas %d", ghost.PreimageVerifyGas, ghost.StatementCheckerWordGas)
 	}
-	for n, want := range map[int]uint64{0: 430_000, 1: 430_003, 32: 430_003, 33: 430_006, 948_321: checkerFullGas} {
+	for n, want := range map[int]uint64{0: 430_000, 1: 430_003, 32: 430_003, 33: 430_006, 1_411_169: checkerFullGas} {
 		if got := StatementCheckerGas(n); got != want {
 			t.Errorf("gas of %d bytes: %d, want %d", n, got, want)
 		}

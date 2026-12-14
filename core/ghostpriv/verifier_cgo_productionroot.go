@@ -68,9 +68,16 @@ var (
 
 // The default verifier of a release build verifies both roots.
 var (
-	_ BundleVerifier     = ghostVerifier{}
-	_ PublicRootVerifier = ghostVerifier{}
+	_ BundleVerifier       = ghostVerifier{}
+	_ PublicRootVerifier   = ghostVerifier{}
+	_ RootKeyReadyVerifier = ghostVerifier{}
 )
+
+// RootKeysReady reports whether both embedded production root keys passed
+// validation against the linked verifier library at package init.
+func (ghostVerifier) RootKeysReady() bool {
+	return productionBundleRootKey != nil && productionPublicRootKey != nil
+}
 
 // loadProductionRootKey decodes a production root key and returns it only if
 // it is a root key of path (checkRootKey), its SHA-256 is digest and the

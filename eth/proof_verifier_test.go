@@ -28,6 +28,21 @@ import (
 	"github.com/ethereum/go-ethereum/params/ghost"
 )
 
+type revealOnlyVerifier struct{}
+
+func (revealOnlyVerifier) VerifyReveal(*ghostpriv.VerifyInputs, []byte) error { return nil }
+
+type unreadyRootVerifier struct{}
+
+func (unreadyRootVerifier) VerifyReveal(*ghostpriv.VerifyInputs, []byte) error { return nil }
+func (unreadyRootVerifier) VerifyBundle(*ghostpriv.BundleInputs, []byte) error {
+	return ghostpriv.ErrBundleUnsupported
+}
+func (unreadyRootVerifier) VerifyPublicRoot(*ghostpriv.PublicRootInputs, []byte) error {
+	return ghostpriv.ErrPublicRootUnsupported
+}
+func (unreadyRootVerifier) RootKeysReady() bool { return false }
+
 // TestNoProofVerifierRefusesPublicNetwork checks that a node without the
 // proof verifier refuses to start on the public test network, the network a
 // node with no genesis runs, while the internal network and developer mode
@@ -41,6 +56,35 @@ func TestNoProofVerifierRefusesPublicNetwork(t *testing.T) {
 		for _, id := range append(others, testnet) {
 			if err := checkProofVerifier(id); err != nil {
 				t.Errorf("with a verifier, chain ID %v: %v", id, err)
+			}
+		}
+	}()
+
+	// A reveal-only verifier (such as a ghostproofs build without the
+	// ghostrelease production root keys) must also be refused on public
+	// networks so it cannot fork on the first bundle or public root.
+	func() {
+		defer ghostpriv.SetVerifier(revealOnlyVerifier{})()
+		if err := checkProofVerifier(testnet); !errors.Is(err, ErrNoProofVerifier) {
+			t.Errorf("reveal-only verifier on public test network: %v, want %v", err, ErrNoProofVerifier)
+		}
+		for _, id := range others {
+			if err := checkProofVerifier(id); err != nil {
+				t.Errorf("reveal-only verifier on chain ID %v: %v", id, err)
+			}
+		}
+	}()
+
+	// A release-shaped verifier whose production root keys failed init must
+	// also be refused on public networks.
+	func() {
+		defer ghostpriv.SetVerifier(unreadyRootVerifier{})()
+		if err := checkProofVerifier(testnet); !errors.Is(err, ErrNoProofVerifier) {
+			t.Errorf("unready root verifier on public test network: %v, want %v", err, ErrNoProofVerifier)
+		}
+		for _, id := range others {
+			if err := checkProofVerifier(id); err != nil {
+				t.Errorf("unready root verifier on chain ID %v: %v", id, err)
 			}
 		}
 	}()

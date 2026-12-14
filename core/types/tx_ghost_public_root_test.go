@@ -80,10 +80,10 @@ func TestGhostPublicRootTxRoundTrip(t *testing.T) {
 	if GhostPublicRootTxType != 0x56 || GhostBindingTxType != 0x57 {
 		t.Fatalf("types %#x and %#x", GhostPublicRootTxType, GhostBindingTxType)
 	}
-	if GhostBindingSize != 84 || GhostPublicRootHeaderSize != 12 || GhostPublicRootProofSize != 1_310_720 {
+	if GhostBindingSize != 84 || GhostPublicRootHeaderSize != 12 || GhostPublicRootProofSize != 1_638_400 {
 		t.Fatalf("binding %d, header %d, proof %d", GhostBindingSize, GhostPublicRootHeaderSize, GhostPublicRootProofSize)
 	}
-	if GhostPublicRootFixedSize != 1_310_732 || GhostPublicRootPayloadSize(3) != 1_310_732+3*84 {
+	if GhostPublicRootFixedSize != 1_638_412 || GhostPublicRootPayloadSize(3) != 1_638_412+3*84 {
 		t.Fatalf("fixed %d, payload of 3 %d", GhostPublicRootFixedSize, GhostPublicRootPayloadSize(3))
 	}
 
@@ -157,20 +157,29 @@ func TestGhostPublicRootTxRoundTrip(t *testing.T) {
 		t.Fatal("a binding tx carries a public key and signature")
 	}
 
-	// The transaction hash a binding binds covers every field but the
-	// binding, and the genesis; the transaction's Hash covers the binding.
+	// The transaction hash a binding binds covers every non-binding field, the
+	// binding's account (to prevent cross-account replay across rescue accounts
+	// sharing an ML-DSA key), and the genesis, but not the key identity or
+	// tx-hash fields of the binding; the transaction's Hash covers the entire
+	// binding.
 	genesis := common.Hash{0x0e}
 	txHash, ok := btx.GhostBindingTxHash(genesis)
 	if !ok {
 		t.Fatal("no binding tx hash")
 	}
 	otherBinding := testBindingTx(&to)
-	otherBinding.Binding[0] ^= 1
+	otherBinding.Binding[20] ^= 1
+	otherBinding.Binding[52] ^= 1
 	if h, _ := NewTx(otherBinding).GhostBindingTxHash(genesis); h != txHash {
-		t.Fatal("the bound transaction hash covers the binding")
+		t.Fatal("the bound transaction hash covers the binding's key identity or tx hash")
 	}
 	if NewTx(otherBinding).Hash() == btx.Hash() {
 		t.Fatal("the transaction hash does not cover the binding")
+	}
+	otherAccount := testBindingTx(&to)
+	otherAccount.Binding[0] ^= 1
+	if h, _ := NewTx(otherAccount).GhostBindingTxHash(genesis); h == txHash {
+		t.Fatal("the bound transaction hash does not cover the binding's account")
 	}
 	if h, _ := btx.GhostBindingTxHash(common.Hash{0x0f}); h == txHash {
 		t.Fatal("the bound transaction hash does not cover the genesis")

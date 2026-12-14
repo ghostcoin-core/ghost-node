@@ -30,7 +30,7 @@
 #include "ghost_proofs.h"
 
 #define GHOST_ACTION_STATEMENT_BYTES 228
-#define GHOST_ACTION_PROOF_BYTES 948224
+#define GHOST_ACTION_PROOF_BYTES 1411072
 
 #ifdef __cplusplus
 extern "C" {

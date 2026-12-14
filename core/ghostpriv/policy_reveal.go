@@ -61,7 +61,7 @@ const (
 // run (spec 10, section 5.2). Check 5 computes the binding digest and cannot
 // fail.
 var (
-	ErrPolicyRevealLength   = errors.New("policy reveal is not a 0x53 envelope of 1,311,451 bytes")
+	ErrPolicyRevealLength   = errors.New("policy reveal is not a 0x53 envelope of 1,639,131 bytes")
 	ErrPolicyRevealVersion  = errors.New("policy reveal version is not 1")
 	ErrPolicyRevealAmount   = errors.New("policy reveal out or fee not below 2^96")
 	ErrPolicyRevealChainID  = errors.New("policy reveal chain id is not this chain's")

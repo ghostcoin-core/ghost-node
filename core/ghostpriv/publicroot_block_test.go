@@ -28,6 +28,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/ghostpriv/ghostprivtest"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params/ghost"
+	"golang.org/x/crypto/sha3"
 )
 
 // pubMiner is the coinbase of the blocks that carry the public roots.
@@ -40,6 +41,13 @@ func pubTo(n byte) common.Address { return common.Address{0xb0, 0x57, n} }
 func pubIdentity(seed byte) common.Hash {
 	_, pub, _ := testAccount(seed)
 	return types.GhostAccountKeyIdentityOf(types.GhostSchemeMLDSA44, pub)
+}
+
+// pubMLDSAKeyHash is the ML-DSA-44 tr[0..32] key hash proved by the public
+// root STARK circuit for the ML-DSA-44 test account of seed.
+func pubMLDSAKeyHash(seed byte) common.Hash {
+	_, pub, _ := testAccount(seed)
+	return types.GhostMLDSAKeyHashOf(types.GhostSchemeMLDSA44, pub)
 }
 
 // The seeds of the test accounts keyA, keyB and keyC.
@@ -85,7 +93,13 @@ func newPublicChain(t *testing.T) *publicChain {
 	if types.GhostRecordedKeyIdentity(st, addrA) != pubIdentity(seedA) || types.GhostRecordedKeyIdentity(st, addrB) != pubIdentity(seedB) {
 		t.Fatal("block 1 did not record the keys of A and B")
 	}
-	if types.GhostRecordedKeyIdentity(st, addrC) != (common.Hash{}) {
+	if types.GhostRecordedMLDSAKeyHash(st, addrA) != pubMLDSAKeyHash(seedA) || types.GhostRecordedMLDSAKeyHash(st, addrB) != pubMLDSAKeyHash(seedB) {
+		t.Fatal("block 1 did not record the ML-DSA key hashes of A and B")
+	}
+	if types.GhostRecordedKeyScheme(st, addrA) != types.GhostSchemeMLDSA44 || types.GhostRecordedKeyScheme(st, addrB) != types.GhostSchemeMLDSA44 {
+		t.Fatal("block 1 did not record the key schemes of A and B")
+	}
+	if types.GhostRecordedKeyIdentity(st, addrC) != (common.Hash{}) || types.GhostRecordedMLDSAKeyHash(st, addrC) != (common.Hash{}) {
 		t.Fatal("C has a key recorded")
 	}
 	return s
@@ -152,9 +166,11 @@ func (s *publicChain) unbound(nonce uint64, to common.Address, value *big.Int) *
 	}
 }
 
-// txHash is the transaction hash a binding of inner binds on this chain.
-func (s *publicChain) txHash(inner *types.GhostBindingTx) common.Hash {
-	h, _ := types.NewTx(inner).GhostBindingTxHash(s.f.genesis.Hash())
+// txHash is the transaction hash a binding of inner for from binds on this chain.
+func (s *publicChain) txHash(from common.Address, inner *types.GhostBindingTx) common.Hash {
+	cpy := *inner
+	cpy.Binding = types.NewGhostBinding(from, cpy.Binding.KeyIdentity(), common.Hash{})
+	h, _ := types.NewTx(&cpy).GhostBindingTxHash(s.f.genesis.Hash())
 	return h
 }
 
@@ -163,7 +179,7 @@ func (s *publicChain) txHash(inner *types.GhostBindingTx) common.Hash {
 // transaction hash.
 func (s *publicChain) bindingTx(from common.Address, identity common.Hash, nonce uint64, to common.Address, value *big.Int) *types.Transaction {
 	inner := s.unbound(nonce, to, value)
-	inner.Binding = types.NewGhostBinding(from, identity, s.txHash(inner))
+	inner.Binding = types.NewGhostBinding(from, identity, s.txHash(from, inner))
 	return types.NewTx(inner)
 }
 
@@ -232,7 +248,7 @@ func (s *publicChain) unchecked(t *testing.T, txs ...*types.Transaction) []*type
 func TestPublicRootBlockImportsAndRefuses(t *testing.T) {
 	useStub(t)
 	s := newPublicChain(t)
-	idA, idB, idC := pubIdentity(seedA), pubIdentity(seedB), pubIdentity(seedC)
+	idA, idB, idC := pubMLDSAKeyHash(seedA), pubMLDSAKeyHash(seedB), pubMLDSAKeyHash(seedC)
 	value := big.NewInt(1_000_000)
 	bindA := s.bindingTx(addrA, idA, 1, pubTo(1), value)
 	bindB := s.bindingTx(addrB, idB, 1, pubTo(2), value)
@@ -330,9 +346,9 @@ func TestPublicRootBlockImportsAndRefuses(t *testing.T) {
 
 	// The invalid blocks.
 	wrongHash := s.unbound(1, pubTo(1), value)
-	wrongHash.Binding = types.NewGhostBinding(addrA, idA, s.txHash(s.unbound(2, pubTo(1), value)))
+	wrongHash.Binding = types.NewGhostBinding(addrA, idA, s.txHash(addrA, s.unbound(2, pubTo(1), value)))
 	bindWrongHash := types.NewTx(wrongHash)
-	nodeWrongHash := types.NewGhostBinding(addrA, idA, s.txHash(wrongHash))
+	nodeWrongHash := types.NewGhostBinding(addrA, idA, s.txHash(addrA, wrongHash))
 	bindOtherKey := s.bindingTx(addrA, idB, 1, pubTo(1), value)
 	bindUnregistered := s.bindingTx(addrC, idC, 1, pubTo(4), value)
 	bindNonce := s.bindingTx(addrA, idA, 5, pubTo(1), value)
@@ -353,7 +369,7 @@ func TestPublicRootBlockImportsAndRefuses(t *testing.T) {
 		{"the root lists another transaction", []*types.Transaction{rootTx(t, s.rootOf(bindB)), bindA}, ghostpriv.ErrPublicRootBinding},
 		{"the root lists them reordered", []*types.Transaction{rootTx(t, s.rootOf(bindB, bindA)), bindA, bindB}, ghostpriv.ErrPublicRootBinding},
 		{"a key identity that is not the recorded one, listed", []*types.Transaction{rootTx(t, s.rootOf(bindOtherKey)), bindOtherKey}, ghostpriv.ErrPublicRootBinding},
-		{"a key identity that is not the recorded one, carried", []*types.Transaction{rootTx(t, s.root(types.NewGhostBinding(addrA, idA, s.txHash(s.unbound(1, pubTo(1), value))))), bindOtherKey}, ghostpriv.ErrPublicKeyIdentity},
+		{"a key identity that is not the recorded one, carried", []*types.Transaction{rootTx(t, s.root(types.NewGhostBinding(addrA, idA, s.txHash(addrA, s.unbound(1, pubTo(1), value))))), bindOtherKey}, ghostpriv.ErrPublicKeyIdentity},
 		{"no key identity recorded", []*types.Transaction{rootTx(t, s.root(types.NewGhostBinding(addrC, common.Hash{}, carried(bindUnregistered).TxHash()))), bindUnregistered}, ghostpriv.ErrPublicKeyIdentity},
 		{"a root proof of zeros", []*types.Transaction{rootTx(t, zeroProof), bindA, bindB}, ghostpriv.ErrPublicRootProof},
 		{"a root proof of another domain", []*types.Transaction{rootTx(t, otherDomain), bindA, bindB}, ghostpriv.ErrPublicRootProof},
@@ -375,7 +391,7 @@ func TestPublicRootBlockImportsAndRefuses(t *testing.T) {
 	// transaction's intrinsic gas is refused.
 	low := s.unbound(1, pubTo(1), value)
 	low.Gas = 21_000 + bindingExtraGas - 1
-	low.Binding = types.NewGhostBinding(addrA, idA, s.txHash(low))
+	low.Binding = types.NewGhostBinding(addrA, idA, s.txHash(addrA, low))
 	lowTx := types.NewTx(low)
 	if err := s.insertBad(t, "gas below a binding transaction's", s.unchecked(t, rootTx(t, s.rootOf(lowTx)), lowTx)); !errors.Is(err, core.ErrIntrinsicGas) {
 		t.Errorf("gas below a binding transaction's: block imported with %v, want %v", err, core.ErrIntrinsicGas)
@@ -392,7 +408,7 @@ func TestPublicRootWithoutVerifierIsInvalid(t *testing.T) {
 	useStub(t)
 	s := newPublicChain(t)
 	value := big.NewInt(1_000_000)
-	bindA := s.bindingTx(addrA, pubIdentity(seedA), 1, pubTo(1), value)
+	bindA := s.bindingTx(addrA, pubMLDSAKeyHash(seedA), 1, pubTo(1), value)
 	raw := s.f.callTx(keyC, 0, pubTo(3), value, nil, 21_000)
 	root := s.rootOf(bindA)
 	in := root.Inputs(s.f.chainID, s.f.genesis.Hash())
@@ -450,5 +466,145 @@ func TestPublicRootWithoutVerifierIsInvalid(t *testing.T) {
 	}
 	if st.GetBalance(pubTo(1)).ToBig().Cmp(value) != 0 || st.GetBalance(pubTo(3)).ToBig().Cmp(value) != 0 {
 		t.Fatal("the block was not applied under the stub")
+	}
+}
+
+type mapKeyReader map[common.Hash]common.Hash
+
+func (m mapKeyReader) GetState(_ common.Address, key common.Hash) common.Hash {
+	return m[key]
+}
+
+// TestPublicRootSchemeAndRegistryGuards checks that 0x56/0x57 public roots
+// bind the ML-DSA-44 tr[0..32] key hash (SHAKE256(pk[:1312], 32)), enforce
+// that the declared binding scheme matches the recorded active ML-DSA scheme,
+// reject non-ML-DSA schemes and post-sunset 0x0003 rescue accounts, and
+// prevent 0x57 binding transactions from calling GhostKeyRegistryAccount.
+func TestPublicRootSchemeAndRegistryGuards(t *testing.T) {
+	useStub(t)
+	s := newPublicChain(t)
+	_, pubA, _ := testAccount(seedA)
+	var wantTR common.Hash
+	sha3.ShakeSum256(wantTR[:], pubA[:types.GhostMLDSA44PublicKeySize])
+	if got := types.GhostMLDSAKeyHashOf(types.GhostSchemeMLDSA44, pubA); got != wantTR {
+		t.Fatalf("ML-DSA-44 key hash %x, want SHAKE256(pk,32) %x", got, wantTR)
+	}
+	if pubMLDSAKeyHash(seedA) == pubIdentity(seedA) {
+		t.Fatal("ML-DSA key hash unexpectedly equals Keccak key identity")
+	}
+	rescuePub := append(common.CopyBytes(pubA), make([]byte, types.GhostSLHDSAPublicKeySize)...)
+	if got := types.GhostMLDSAKeyHashOf(types.GhostSchemeMLDSA44Rescue, rescuePub); got != wantTR {
+		t.Fatalf("rescue ML-DSA key hash %x, want %x", got, wantTR)
+	}
+	if got := types.GhostMLDSAKeyHashOf(types.GhostSchemeSLHDSA, make([]byte, types.GhostSLHDSAPublicKeySize)); got != (common.Hash{}) {
+		t.Fatalf("SLH-DSA scheme returned non-zero ML-DSA key hash %x", got)
+	}
+	if got := types.GhostMLDSAKeyHashOf(types.GhostSchemeSLHDSARescue, rescuePub); got != wantTR {
+		t.Fatalf("SLH-DSA rescue scheme returned ML-DSA key hash %x, want %x", got, wantTR)
+	}
+
+	idA := pubMLDSAKeyHash(seedA)
+	value := big.NewInt(1_000_000)
+
+	// Carrying the Keccak key identity instead of ML-DSA tr[0..32] is refused:
+	// when listed in the root it mismatches the node's binding, and when the
+	// root lists the node's ML-DSA hash the carried Keccak identity is refused.
+	keccakBind := s.bindingTx(addrA, pubIdentity(seedA), 1, pubTo(1), value)
+	if err := s.insertBad(t, "keccak key identity listed in root", s.unchecked(t, rootTx(t, s.rootOf(keccakBind)), keccakBind)); !errors.Is(err, ghostpriv.ErrPublicRootBinding) {
+		t.Fatalf("keccak key identity listed: got %v, want %v", err, ghostpriv.ErrPublicRootBinding)
+	}
+	keccakNodeBinding := types.NewGhostBinding(addrA, idA, carried(keccakBind).TxHash())
+	if err := s.insertBad(t, "keccak key identity carried in binding", s.unchecked(t, rootTx(t, s.root(keccakNodeBinding)), keccakBind)); !errors.Is(err, ghostpriv.ErrPublicKeyIdentity) {
+		t.Fatalf("keccak key identity carried: got %v, want %v", err, ghostpriv.ErrPublicKeyIdentity)
+	}
+
+	// Declaring a cheaper scheme (SLH-DSA 0x0002) or mismatched rescue scheme
+	// (0x0003) for an ML-DSA-44 account is refused.
+	for name, wrongScheme := range map[string]uint16{
+		"SLH-DSA 0x0002":       types.GhostSchemeSLHDSA,
+		"ML-DSA rescue 0x0003": types.GhostSchemeMLDSA44Rescue,
+		"SLH rescue 0x0004":    types.GhostSchemeSLHDSARescue,
+	} {
+		inner := s.unbound(1, pubTo(1), value)
+		inner.Scheme = types.GhostScheme(wrongScheme)
+		inner.Binding = types.NewGhostBinding(addrA, idA, s.txHash(addrA, inner))
+		tx := types.NewTx(inner)
+		if err := s.insertBad(t, "wrong scheme "+name, s.unchecked(t, rootTx(t, s.rootOf(tx)), tx)); !errors.Is(err, ghostpriv.ErrPublicKeyScheme) {
+			t.Fatalf("wrong scheme %s: got %v, want %v", name, err, ghostpriv.ErrPublicKeyScheme)
+		}
+	}
+
+	// A 0x57 binding transaction cannot call GhostKeyRegistryAccount.
+	regInner := s.unbound(1, types.GhostKeyRegistryAccount, new(big.Int))
+	regInner.Gas = 30_000 + bindingExtraGas
+	regInner.Binding = types.NewGhostBinding(addrA, idA, s.txHash(addrA, regInner))
+	regBind := types.NewTx(regInner)
+	if err := s.insertBad(t, "binding tx to key registry", s.unchecked(t, rootTx(t, s.rootOf(regBind)), regBind)); !errors.Is(err, core.ErrGhostKeyRegistration) {
+		t.Fatalf("binding tx to key registry: got %v, want %v", err, core.ErrGhostKeyRegistration)
+	}
+
+	// Two 0x0003 rescue accounts sharing the same ML-DSA-44 key (different
+	// SLH-DSA rescue halves) must not share a GhostBindingTxHash: replaying
+	// rescue account A's signed hash onto rescue account B is rejected.
+	rescuePubA := append(common.CopyBytes(pubA), make([]byte, types.GhostSLHDSAPublicKeySize)...)
+	rescuePubB := append(common.CopyBytes(pubA), make([]byte, types.GhostSLHDSAPublicKeySize)...)
+	rescuePubB[len(rescuePubB)-1] = 0x01
+	rescueAddrA := types.GhostAccountAddressOf(types.GhostSchemeMLDSA44Rescue, rescuePubA)
+	rescueAddrB := types.GhostAccountAddressOf(types.GhostSchemeMLDSA44Rescue, rescuePubB)
+	if rescueAddrA == rescueAddrB {
+		t.Fatal("distinct rescue keys produced the same address")
+	}
+	rescueInnerA := s.unbound(1, pubTo(1), value)
+	rescueInnerA.Scheme = types.GhostScheme(types.GhostSchemeMLDSA44Rescue)
+	hashA := s.txHash(rescueAddrA, rescueInnerA)
+	hashB := s.txHash(rescueAddrB, rescueInnerA)
+	if hashA == hashB {
+		t.Fatal("cross-account replay: distinct rescue accounts sharing an ML-DSA key produced identical GhostBindingTxHash")
+	}
+	var sharedRescueWord common.Hash
+	sharedRescueWord[30], sharedRescueWord[31] = byte(types.GhostSchemeMLDSA44Rescue>>8), byte(types.GhostSchemeMLDSA44Rescue)
+	sharedRescueState := mapKeyReader{
+		types.GhostKeySchemeKey(rescueAddrA):    sharedRescueWord,
+		types.GhostMLDSAKeyHashKey(rescueAddrA): wantTR,
+		types.GhostKeySchemeKey(rescueAddrB):    sharedRescueWord,
+		types.GhostMLDSAKeyHashKey(rescueAddrB): wantTR,
+	}
+	// A binding claiming rescueAddrB with rescueAddrA's signed txHash fails.
+	if _, _, err := ghostpriv.CheckBindingForBlock(sharedRescueState, types.GhostSchemeMLDSA44Rescue, types.NewGhostBinding(rescueAddrB, wantTR, hashA), hashB, 2); !errors.Is(err, ghostpriv.ErrPublicRootBinding) {
+		t.Fatalf("cross-account rescue replay: got %v, want %v", err, ghostpriv.ErrPublicRootBinding)
+	}
+
+	// Direct CheckBindingForBlock checks for SLH-DSA (0x0002) and ML-DSA-44
+	// rescue (0x0003) sunset enforcement.
+	slhAddr := common.Address{0xaa, 0x02}
+	txHash := common.Hash{0x42}
+	var slhWord common.Hash
+	slhWord[30], slhWord[31] = byte(types.GhostSchemeSLHDSA>>8), byte(types.GhostSchemeSLHDSA)
+	slhState := mapKeyReader{
+		types.GhostKeySchemeKey(slhAddr): slhWord,
+	}
+	if _, _, err := ghostpriv.CheckBindingForBlock(slhState, types.GhostSchemeSLHDSA, types.NewGhostBinding(slhAddr, idA, txHash), txHash, 2); !errors.Is(err, ghostpriv.ErrPublicKeyScheme) {
+		t.Fatalf("SLH-DSA recorded account: got %v, want %v", err, ghostpriv.ErrPublicKeyScheme)
+	}
+
+	rescueAddr := common.Address{0xaa, 0x03}
+	var rescueWord common.Hash
+	rescueWord[30], rescueWord[31] = byte(types.GhostSchemeMLDSA44Rescue>>8), byte(types.GhostSchemeMLDSA44Rescue)
+	rescueState := mapKeyReader{
+		types.GhostKeySchemeKey(rescueAddr):    rescueWord,
+		types.GhostMLDSAKeyHashKey(rescueAddr): wantTR,
+	}
+	rescueBinding := types.NewGhostBinding(rescueAddr, wantTR, txHash)
+	sunset := uint64(50)
+	restore := ghost.SetMLRescueHeight(&sunset)
+	defer restore()
+	if _, _, err := ghostpriv.CheckBindingForBlock(rescueState, types.GhostSchemeMLDSA44Rescue, rescueBinding, txHash, sunset-1); err != nil {
+		t.Fatalf("rescue account before sunset: %v", err)
+	}
+	if _, _, err := ghostpriv.CheckBindingForBlock(rescueState, types.GhostSchemeMLDSA44Rescue, rescueBinding, txHash, sunset); !errors.Is(err, ghostpriv.ErrPublicKeyScheme) {
+		t.Fatalf("rescue account at sunset: got %v, want %v", err, ghostpriv.ErrPublicKeyScheme)
+	}
+	if _, _, err := ghostpriv.CheckBindingForBlock(rescueState, types.GhostSchemeMLDSA44, rescueBinding, txHash, sunset-1); !errors.Is(err, ghostpriv.ErrPublicKeyScheme) {
+		t.Fatalf("rescue account declaring 0x0001: got %v, want %v", err, ghostpriv.ErrPublicKeyScheme)
 	}
 }

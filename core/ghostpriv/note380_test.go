@@ -239,7 +239,7 @@ func TestNote380Commit(t *testing.T) {
 // TestDataRevealNoteSlot checks that the data reveal keeps its 156-byte note
 // slot (spec 10, section 10.5) whatever the length of a commitment's note: cf
 // in the first 32 bytes and 124 bytes that must be zero, closing a payload of
-// 1,311,066 bytes.
+// 1,638,746 bytes.
 func TestDataRevealNoteSlot(t *testing.T) {
 	if ghostpriv.DataNoteSlot != 156 {
 		t.Fatalf("DataNoteSlot %d, want 156", ghostpriv.DataNoteSlot)
@@ -248,7 +248,7 @@ func TestDataRevealNoteSlot(t *testing.T) {
 	if len(r.Note) != 124 {
 		t.Fatalf("data reveal note of %d bytes, want 124", len(r.Note))
 	}
-	if types.GhostDataRevealPayloadSize != 1_311_066 || 190+ghostpriv.ProofSize+ghostpriv.DataNoteSlot != 1_311_066 {
+	if types.GhostDataRevealPayloadSize != 1_638_746 || 190+ghostpriv.ProofSize+ghostpriv.DataNoteSlot != 1_638_746 {
 		t.Fatalf("data reveal payload of %d bytes", types.GhostDataRevealPayloadSize)
 	}
 	r = ghostpriv.DataReveal{
@@ -263,7 +263,7 @@ func TestDataRevealNoteSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(env) != 1_311_067 {
+	if len(env) != 1_638_747 {
 		t.Fatalf("data reveal envelope of %d bytes", len(env))
 	}
 	slot := env[1+190+ghostpriv.ProofSize:]
@@ -291,7 +291,7 @@ func TestRevealKeepsNoteSlot(t *testing.T) {
 	if len(r.Note) != 380 || len(in.Note) != 380 {
 		t.Fatalf("reveal note of %d bytes, verifier note of %d", len(r.Note), len(in.Note))
 	}
-	if ghostpriv.EnvelopeSize != 1_311_307 || ghostpriv.PayloadSize != 1_311_306 || 190+ghostpriv.ProofSize+ghostpriv.NoteSize+ghostpriv.LookupTagSize != 1_311_306 {
+	if ghostpriv.EnvelopeSize != 1_638_987 || ghostpriv.PayloadSize != 1_638_986 || 190+ghostpriv.ProofSize+ghostpriv.NoteSize+ghostpriv.LookupTagSize != 1_638_986 {
 		t.Fatalf("reveal envelope %d, payload %d", ghostpriv.EnvelopeSize, ghostpriv.PayloadSize)
 	}
 	note := testNote(0x41)
@@ -308,7 +308,7 @@ func TestRevealKeepsNoteSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(env) != 1_311_307 || !bytes.Equal(env[len(env)-16-380:len(env)-16], note) || !bytes.Equal(env[len(env)-16:], r.RemainderTag[:]) {
+	if len(env) != 1_638_987 || !bytes.Equal(env[len(env)-16-380:len(env)-16], note) || !bytes.Equal(env[len(env)-16:], r.RemainderTag[:]) {
 		t.Fatalf("reveal envelope of %d bytes ends %x", len(env), env[len(env)-16-380:])
 	}
 	if ghostpriv.BindingSize != 623 {

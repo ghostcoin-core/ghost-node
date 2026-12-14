@@ -38,7 +38,7 @@ const (
 
 	// GhostPolicyActionPayloadSize is the length of a policy action's
 	// payload.
-	GhostPolicyActionPayloadSize = 949_372
+	GhostPolicyActionPayloadSize = 1_412_220
 
 	// GhostPolicyActionEnvelopeSize is the length of a policy action's
 	// envelope, the type byte and the payload.
@@ -49,7 +49,7 @@ const (
 	// 21,000 and the fixed action charge of 695,000, which holds the proof
 	// verification, the policy call's ACTION_CALL_GAS of 250,000 and the
 	// slot debit with its result log. Nothing of it is refunded.
-	GhostPolicyActionGas = 15_905_968
+	GhostPolicyActionGas = 23_311_536
 )
 
 // GhostPolicyActionTx is the payload of a policy action, kept as its exact

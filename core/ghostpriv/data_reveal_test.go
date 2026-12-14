@@ -310,9 +310,9 @@ func checkDataEnvelopeLayout(t *testing.T) {
 		{"out", 126, 158, make([]byte, 32)},
 		{"fee", 158, 190, make([]byte, 32)},
 		{"proof", 190, 290, r.Proof},
-		{"proof padding", 290, 1_310_910, make([]byte, 1_310_910-290)},
-		{"cf", 1_310_910, 1_310_942, r.Cf[:]},
-		{"rest of the note slot", 1_310_942, 1_311_066, make([]byte, 124)},
+		{"proof padding", 290, 1_638_590, make([]byte, 1_638_590-290)},
+		{"cf", 1_638_590, 1_638_622, r.Cf[:]},
+		{"rest of the note slot", 1_638_622, 1_638_746, make([]byte, 124)},
 	} {
 		if !bytes.Equal(p[f.from:f.to], f.want) {
 			t.Errorf("payload field %s at %d to %d", f.name, f.from, f.to)
@@ -388,10 +388,10 @@ func TestDataRevealCarriesFingerprint(t *testing.T) {
 	f.proveData(r)
 
 	enc := dataEnvelope(t, r)
-	if len(enc) != 1_311_067 || types.GhostDataRevealEnvelopeSize != 1_311_067 {
+	if len(enc) != 1_638_747 || types.GhostDataRevealEnvelopeSize != 1_638_747 {
 		t.Fatalf("data reveal envelope of %d bytes", len(enc))
 	}
-	const slot = 190 + 1_310_720
+	const slot = 190 + 1_638_400
 	p := enc[1:]
 	if !bytes.Equal(p[slot:slot+32], cf[:]) {
 		t.Fatalf("note slot starts %x, want cf %x", p[slot:slot+32], cf)
@@ -498,7 +498,7 @@ func TestDataRevealVerifyInputsCarryFingerprint(t *testing.T) {
 // block: each second use is rejected and the block carrying it is invalid.
 func TestDataRevealOnceThenSecondRejected(t *testing.T) {
 	useStub(t)
-	f := newFixture(t, 50_000_000, nil)
+	f := newFixture(t, 60_000_000, nil)
 	var (
 		file     = testDataFile("once")
 		other    = testDataFile("once, other")
@@ -786,7 +786,7 @@ func TestDataRevealRevokePurposeSeparate(t *testing.T) {
 // default verifier still rejects every data reveal.
 func TestDataRevealSettlesWindowFeeFromReserve(t *testing.T) {
 	useStub(t)
-	f := newFixture(t, 50_000_000, nil)
+	f := newFixture(t, 60_000_000, nil)
 	var (
 		fileA    = testDataFile("settles A")
 		fileB    = testDataFile("settles B")
@@ -1059,9 +1059,9 @@ func TestDataRevealAccountingMatchesWorkedExample(t *testing.T) {
 
 	// The spec's numbers for the first window.
 	want := ghostpriv.Fee{
-		Total: uint256.MustFromDecimal("26100495343659410"),
-		Burn:  uint256.MustFromDecimal("23727723039690372"),
-		Tip:   uint256.MustFromDecimal("2372772303969038"),
+		Total: uint256.MustFromDecimal("32588847707826578"),
+		Burn:  uint256.MustFromDecimal("29626225188933252"),
+		Tip:   uint256.MustFromDecimal("2962622518893326"),
 	}
 	if got := fees[2]; !got.Total.Eq(want.Total) || !got.Burn.Eq(want.Burn) || !got.Tip.Eq(want.Tip) {
 		t.Fatalf("fee of the first window: total %v burn %v tip %v, want %v %v %v", got.Total, got.Burn, got.Tip, want.Total, want.Burn, want.Tip)
@@ -1193,7 +1193,7 @@ func TestDataRevealNeverMintsOrTouchesCoinSets(t *testing.T) {
 	checkDataEnvelopeLayout(t)
 	useStub(t)
 	trap := common.Address{0x7a, 0x0d}
-	f := newFixture(t, 50_000_000, genesisT.GenesisAlloc{
+	f := newFixture(t, 60_000_000, genesisT.GenesisAlloc{
 		trap: {Code: []byte{0xfe}, Balance: new(big.Int)}, // INVALID: any run of it fails
 	})
 	var (
@@ -1465,7 +1465,7 @@ func TestDataRevealNeverMintsOrTouchesCoinSets(t *testing.T) {
 // the new branch.
 func TestDataRevealReorgRestoresMarker(t *testing.T) {
 	useStub(t)
-	f := newFixture(t, 50_000_000, nil)
+	f := newFixture(t, 60_000_000, nil)
 	var (
 		file     = testDataFile("reorg")
 		second   = testDataFile("reorg, second")
@@ -1590,7 +1590,7 @@ func TestDataRevealReorgRestoresMarker(t *testing.T) {
 // that the hidden set holds the reserves of two data reveals.
 func twoDataCommitChain(t *testing.T, name string) (*fixture, *ghostpriv.BlockEnv, *state.StateDB, common.Hash, *uint256.Int) {
 	t.Helper()
-	f := newFixture(t, 50_000_000, nil)
+	f := newFixture(t, 60_000_000, nil)
 	blocks, _ := f.generate(3, func(i int, b *core.BlockGen) {
 		if i == 0 {
 			b.AddTx(f.dataCommitTx(keyA, 0, testDataFile(name), reserve()))

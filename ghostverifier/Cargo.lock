@@ -88,7 +88,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 [[package]]
 name = "ghost-proofs"
 version = "0.1.0"
-source = "git+https://github.com/ghostcoin-core/ghost?rev=602c4ece2f7ca94f15120168cae87798853feb35#602c4ece2f7ca94f15120168cae87798853feb35"
+source = "git+https://github.com/ghostcoin-core/ghost?rev=88bb0c23f3ed753f556e16f56c5acee829457a09#88bb0c23f3ed753f556e16f56c5acee829457a09"
 dependencies = [
  "p3-air",
  "p3-baby-bear",
@@ -108,6 +108,7 @@ dependencies = [
  "p3-uni-stark",
  "postcard",
  "rand",
+ "serde",
 ]
 
 [[package]]

@@ -271,9 +271,9 @@ func TestRevealCheckOrder(t *testing.T) {
 	}{
 		{"1: short, version 1", edit(func(e []byte) []byte { e[2] = 1; return e[:len(e)-1] }), nil, ghostpriv.ErrRevealLength},
 		{"1: long", edit(func(e []byte) []byte { return append(e, 0) }), nil, ghostpriv.ErrRevealLength},
-		{"1: version 1 length and one byte", edit(func(e []byte) []byte { e[2] = 1; return e[:1+1_311_067] }), nil, ghostpriv.ErrRevealLength},
-		{"1: version 1 length less one byte", edit(func(e []byte) []byte { e[2] = 1; return e[:1+1_311_065] }), nil, ghostpriv.ErrRevealLength},
-		{"2: version 2 at the version 1 length", edit(func(e []byte) []byte { return e[:1+1_311_066] }), nil, ghostpriv.ErrRevealVersion},
+		{"1: version 1 length and one byte", edit(func(e []byte) []byte { e[2] = 1; return e[:1+1_638_747] }), nil, ghostpriv.ErrRevealLength},
+		{"1: version 1 length less one byte", edit(func(e []byte) []byte { e[2] = 1; return e[:1+1_638_745] }), nil, ghostpriv.ErrRevealLength},
+		{"2: version 2 at the version 1 length", edit(func(e []byte) []byte { return e[:1+1_638_746] }), nil, ghostpriv.ErrRevealVersion},
 		{"1: type 0x02", edit(func(e []byte) []byte { e[0] = types.DynamicFeeTxType; return e }), nil, ghostpriv.ErrRevealLength},
 		{"2: version 1, out not below 2^96", edit(func(e []byte) []byte { e[2] = 1; e[1+126] = 1; return e }), nil, ghostpriv.ErrRevealVersion},
 		{"2: version 3", edit(func(e []byte) []byte { e[2] = 3; return e }), nil, ghostpriv.ErrRevealVersion},
@@ -415,7 +415,7 @@ func TestSecondRevealRejected(t *testing.T) {
 // rejected and nothing of it stays. The same block with two markers imports.
 func TestBlockWithTwoRevealsOfOneMarkerIsInvalid(t *testing.T) {
 	useStub(t)
-	f := newFixture(t, 50_000_000, nil)
+	f := newFixture(t, 60_000_000, nil)
 	var (
 		c1, c2         = testCoin("twice one", oneGhost), testCoin("twice two", oneGhost)
 		marker         = testMarker("twice")
@@ -494,8 +494,8 @@ func TestRevealFeeMustEqualWindowFee(t *testing.T) {
 		price, base, tip, totalFee string
 	}
 	for _, tt := range []answer{
-		{1_000_000_000, "1125050001", "24044469616971912", "2404446961697192", "26448916578669104"},
-		{1_100_000_000, "1237555001", "26448916576531912", "2644891657653192", "29093808234185104"},
+		{1_000_000_000, "1125050001", "29942971766214792", "2994297176621480", "32937268942836272"},
+		{1_100_000_000, "1237555001", "32937268940174792", "3293726894017480", "36230995834192272"},
 	} {
 		fee, err := ghostpriv.WindowFee(big.NewInt(tt.bRef))
 		if err != nil {

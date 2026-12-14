@@ -788,14 +788,22 @@ func TestGuardRP26CancelRecommits(t *testing.T) {
 	badOffset[4+2*32+31] = 0x80
 	badLength := common.CopyBytes(good)
 	badLength[4+3*32+31]++
+	rawPacked := cat(guardCancelSelector[:], s.wallet.fingerprint(1).Bytes(), s.salt[:], s.wallet.note(1, 850))
+	if len(rawPacked) != 432 {
+		t.Fatalf("raw packed cancel calldata of %d bytes, want 432", len(rawPacked))
+	}
+	if len(good) != 516 {
+		t.Fatalf("ABI-encoded cancel calldata of %d bytes, want 516", len(good))
+	}
 	for name, in := range map[string][]byte{
-		"515 bytes":        good[:515],
-		"517 bytes":        cat(good, []byte{0}),
-		"548 bytes":        cat(good, word(0)),
-		"release selector": cat(guardReleaseSelector[:], good[4:]),
-		"note offset 0x80": badOffset,
-		"note length 381":  badLength,
-		"note of 379":      guardCancelIn(s.wallet.fingerprint(1), s.salt, s.wallet.note(1, 850)[:379]),
+		"432 bytes raw packed": rawPacked,
+		"515 bytes":            good[:515],
+		"517 bytes":            cat(good, []byte{0}),
+		"548 bytes":            cat(good, word(0)),
+		"release selector":     cat(guardReleaseSelector[:], good[4:]),
+		"note offset 0x80":     badOffset,
+		"note length 381":      badLength,
+		"note of 379":          guardCancelIn(s.wallet.fingerprint(1), s.salt, s.wallet.note(1, 850)[:379]),
 	} {
 		s.refused(name, at(in))
 	}

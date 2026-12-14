@@ -45,7 +45,7 @@ import (
 // that is not RLP, at most one per block and placed before the binding
 // transactions it proves:
 //
-//	version (2) | chain id (8) | count (2) | root proof (1,310,720) | count bindings of 84 bytes
+//	version (2) | chain id (8) | count (2) | root proof (1,638,400) | count bindings of 84 bytes
 //
 // Like the bundle it has no sender, nonce or signature, and its consensus
 // checks are in core/ghostpriv; a block processor applies it beside the
@@ -289,13 +289,17 @@ func (tx *GhostBindingTx) unboundHash() common.Hash {
 }
 
 // TxHash returns the transaction hash a binding of the transaction binds on
-// the chain of genesis: K("ghost/binding-tx/v1", 0x57, genesis_hash,
-// keccak256(unbound)), where unbound is the RLP list of every field but the
-// binding. It is what the account's key signs and the root proves; it is not
-// the transaction's Hash, which covers the binding too.
+// the chain of genesis: K("ghost/binding-tx/v1", 0x57, genesis_hash, account,
+// keccak256(unbound)), where account is tx.Binding.Account() and unbound is
+// the RLP list of every field but the binding. Binding account prevents
+// cross-account replay across rescue accounts (0x0003) that share an ML-DSA-44
+// key with different SLH-DSA rescue keys. It is what the account's key signs
+// and the root proves; it is not the transaction's Hash, which covers the full
+// binding too.
 func (tx *GhostBindingTx) TxHash(genesis common.Hash) common.Hash {
 	unbound := tx.unboundHash()
-	return ghostTaggedHash(GhostBindingTxTag, []byte{GhostBindingTxType}, genesis[:], unbound[:])
+	account := tx.Binding.Account()
+	return ghostTaggedHash(GhostBindingTxTag, []byte{GhostBindingTxType}, genesis[:], account[:], unbound[:])
 }
 
 // copy creates a deep copy of the transaction data and initializes all fields.

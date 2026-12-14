@@ -48,7 +48,7 @@ const (
 
 	// ProofSize is the length of the proof field: the serialized proof
 	// followed by zeros.
-	ProofSize = 1_310_720
+	ProofSize = 1_638_400
 
 	// PayloadSize is the length of the version 2 payload, EnvelopeSize of
 	// the type byte and the payload.
@@ -92,7 +92,7 @@ const (
 // check that needed it. ErrRevealRecipient runs between the fee and the
 // binding (spec 10, section 4.5).
 var (
-	ErrRevealLength    = errors.New("reveal is not a 0x50 envelope of 1,311,307 or 1,311,067 bytes")
+	ErrRevealLength    = errors.New("reveal is not a 0x50 envelope of 1,638,987 or 1,638,747 bytes")
 	ErrRevealVersion   = errors.New("reveal version is not that of its layout, 2 or 1")
 	ErrRevealTag       = errors.New("reveal remainder tag is zero")
 	ErrRevealAmount    = errors.New("reveal out or fee not below 2^96")
@@ -705,7 +705,7 @@ const DataBindingSize = 196
 // The errors of the data reveal checks, one per check, in the order they
 // run. Check 8 computes the binding digest and cannot fail.
 var (
-	ErrDataRevealLength   = errors.New("data reveal is not a 0x51 envelope of 1,311,067 bytes")
+	ErrDataRevealLength   = errors.New("data reveal is not a 0x51 envelope of 1,638,747 bytes")
 	ErrDataRevealVersion  = errors.New("data reveal version is not 1")
 	ErrDataRevealAmount   = errors.New("data reveal out or fee not below 2^96")
 	ErrDataRevealChainID  = errors.New("data reveal chain id is not this chain's")

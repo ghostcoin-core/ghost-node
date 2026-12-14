@@ -108,7 +108,7 @@ func TestPublicRootBindingGasDropsSignatureGas(t *testing.T) {
 	if inner.Gas >= 21_000+accountExtraGas {
 		t.Fatal("the binding transaction's gas limit covers a raw-signature one's")
 	}
-	inner.Binding = types.NewGhostBinding(addrA, pubIdentity(seedA), s.txHash(inner))
+	inner.Binding = types.NewGhostBinding(addrA, pubMLDSAKeyHash(seedA), s.txHash(addrA, inner))
 	bind := types.NewTx(inner)
 	before, err := s.chain.State()
 	if err != nil {
@@ -164,7 +164,7 @@ func TestPublicRootRawSignatureGasUnchanged(t *testing.T) {
 	useStub(t)
 	s := newPublicChain(t)
 	value := big.NewInt(1_000_000)
-	bindA := s.bindingTx(addrA, pubIdentity(seedA), 1, pubTo(1), value)
+	bindA := s.bindingTx(addrA, pubMLDSAKeyHash(seedA), 1, pubTo(1), value)
 	raw := s.f.callTx(keyC, 0, pubTo(3), value, nil, 21_000)
 	blocks, _ := s.build(t, func(b *core.BlockGen) {
 		b.AddTx(rootTx(t, s.rootOf(bindA)))

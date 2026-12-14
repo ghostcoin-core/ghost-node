@@ -38,7 +38,7 @@ const (
 	// GhostRevealPayloadSize is the length of a reveal's payload, version 2
 	// with its 380-byte remainder note and 16-byte remainder tag (spec 10,
 	// section 4.1).
-	GhostRevealPayloadSize = 1_311_306
+	GhostRevealPayloadSize = 1_638_986
 
 	// GhostRevealEnvelopeSize is the length of a reveal's envelope, the type
 	// byte and the payload.
@@ -47,12 +47,12 @@ const (
 	// GhostRevealGas is G_PRIV, the gas every version 2 ordinary reveal takes
 	// from the block gas pool: 16 per envelope byte, 21,000 and the
 	// verification charge of 370,000 (spec 10, section 10).
-	GhostRevealGas = 21_371_912
+	GhostRevealGas = 26_614_792
 
 	// GhostRevealV1PayloadSize is the length of a version 1 reveal's payload,
 	// with its 156-byte remainder note. The version 1 reveal is still
 	// accepted, with its layout, gas and proof as before version 2.
-	GhostRevealV1PayloadSize = 1_311_066
+	GhostRevealV1PayloadSize = 1_638_746
 
 	// GhostRevealV1EnvelopeSize is the length of a version 1 reveal's
 	// envelope, the type byte and the payload.
@@ -60,7 +60,7 @@ const (
 
 	// GhostRevealV1Gas is the gas every version 1 reveal takes from the block
 	// gas pool, as before version 2: 16 per envelope byte, 21,000 and 92,300.
-	GhostRevealV1Gas = 21_090_372
+	GhostRevealV1Gas = 26_333_252
 )
 
 var (
@@ -183,7 +183,7 @@ const (
 	// GhostDataRevealPayloadSize is the length of a data reveal's payload. It
 	// keeps its size when the coin reveal's note grows (spec 10, section
 	// 10.5).
-	GhostDataRevealPayloadSize = 1_311_066
+	GhostDataRevealPayloadSize = 1_638_746
 
 	// GhostDataRevealEnvelopeSize is the length of a data reveal's envelope,
 	// the type byte and the payload.
@@ -192,7 +192,7 @@ const (
 	// GhostDataRevealGas is G_DATA, the gas every data reveal takes from the
 	// block gas pool: 16 per envelope byte, 21,000 and the data verification
 	// charge of 92,300 (spec 10, section 10).
-	GhostDataRevealGas = 21_090_372
+	GhostDataRevealGas = 26_333_252
 )
 
 // IsGhostReveal reports whether tx is a native transaction without an

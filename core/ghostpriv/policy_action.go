@@ -58,7 +58,7 @@ const (
 	// of a policy action: the serialized proof followed by zeros. It is the
 	// proof-length bound of the small statements, 947,283 bytes, rounded up
 	// to a multiple of 1,024 (spec 10, section 8.1).
-	ActionProofSize = 948_224
+	ActionProofSize = 1_411_072
 
 	// ActionBindingSize is the length of a policy action's binding digest
 	// input (spec 10, section 8.2).
@@ -104,7 +104,7 @@ var _ = [1]struct{}{}[types.GhostPolicyActionPayloadSize-actionPayloadSize]
 // run (spec 10, section 8.3). Check 9 computes the binding digest and cannot
 // fail; the proof is check 10, last.
 var (
-	ErrActionLength    = errors.New("policy action is not a 0x54 envelope of 949,373 bytes")
+	ErrActionLength    = errors.New("policy action is not a 0x54 envelope of 1,412,221 bytes")
 	ErrActionVersion   = errors.New("policy action version is not 1")
 	ErrActionEncoding  = errors.New("policy action fields are not well encoded")
 	ErrActionChainID   = errors.New("policy action chain id is not this chain's")

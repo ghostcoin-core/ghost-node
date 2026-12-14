@@ -45,14 +45,14 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use ghost_proofs::ffi::{
-    CHAIN_PARAMS_BYTES, COIN_REVEAL_BYTES, GHOST_PROOFS_ACCEPTED, GHOST_PROOFS_BAD_ARGUMENT,
-    GHOST_PROOFS_MALFORMED_INPUT, GHOST_PROOFS_PANICKED, GHOST_PROOFS_REJECTED, PROOF_MAX_BYTES,
-    chain_params_from_bytes, verify_coin_reveal_bytes,
+    CHAIN_PARAMS_BYTES, GHOST_PROOFS_ACCEPTED, GHOST_PROOFS_BAD_ARGUMENT, GHOST_PROOFS_MALFORMED_INPUT,
+    GHOST_PROOFS_PANICKED, GHOST_PROOFS_REJECTED, PROOF_MAX_BYTES, chain_params_from_bytes,
 };
 use ghost_proofs::{
     ACTION_PROOF_BYTES, DataPurpose, DataReveal, HoldContext, KnowAction, KnowPreimage, NOTE_V3_BYTES,
-    POLICY_ADDRESS_BYTES, PREIMAGE_CONTEXT_BYTES, PolicyReveal, Proof, ProofError, verify_hold, verify_know_action,
-    verify_know_preimage, verify_policy_reveal, verify_salted_data_reveal,
+    POLICY_ADDRESS_BYTES, PREIMAGE_CONTEXT_BYTES, PolicyReveal, ProofError, verify_hold_framed,
+    verify_know_action_framed, verify_know_preimage_framed, verify_policy_reveal_framed,
+    verify_salted_data_reveal_framed,
 };
 
 pub use ghost_proofs::ffi::{
@@ -97,50 +97,6 @@ pub fn data_reveal_to_bytes(tx: &DataReveal) -> [u8; DATA_REVEAL_BYTES] {
     b
 }
 
-/// A coin reveal statement with a non-empty rule. ghost-proofs rejects it
-/// with `RuleNotEmpty` before any proof work, so verifying a proof against it
-/// only frames the proof: see [`framed`].
-const FRAMING_STATEMENT: [u8; COIN_REVEAL_BYTES] = {
-    let mut s = [0u8; COIN_REVEAL_BYTES];
-    s[COIN_REVEAL_BYTES - 1] = 1;
-    s
-};
-
-/// Reports whether bytes are one serialized proof followed by zero bytes or
-/// nothing. ghost-proofs keeps its framing to itself, so this asks the coin
-/// byte verifier, which answers `GHOST_PROOFS_MALFORMED_INPUT` for anything
-/// else and `GHOST_PROOFS_REJECTED` for a framed proof against
-/// [`FRAMING_STATEMENT`]. Any other answer is not framed.
-fn framed(bytes: &[u8]) -> bool {
-    verify_coin_reveal_bytes(&[0; CHAIN_PARAMS_BYTES], &FRAMING_STATEMENT, bytes) == GHOST_PROOFS_REJECTED
-}
-
-/// Returns the length of the serialized proof at the start of a proof field,
-/// or `None` unless the field is one serialized proof followed only by zero
-/// bytes. A prefix shorter than the serialization never parses and every
-/// longer one does, so the length is found by bisection between the last
-/// non-zero byte and the end.
-fn serialized_len(proof: &[u8]) -> Option<usize> {
-    if !framed(proof) {
-        return None;
-    }
-    let mut lo = proof.iter().rposition(|&b| b != 0).map_or(1, |i| i + 1);
-    let mut hi = proof.len();
-    // Most proofs end in a non-zero byte: one probe settles it.
-    if lo < hi && framed(&proof[..lo]) {
-        hi = lo;
-    }
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        if framed(&proof[..mid]) {
-            hi = mid;
-        } else {
-            lo = mid + 1;
-        }
-    }
-    Some(hi)
-}
-
 fn verify_data_unguarded(params: &[u8], statement: &[u8], proof: &[u8]) -> i32 {
     let (Ok(params), Ok(statement)) = (
         <&[u8; CHAIN_PARAMS_BYTES]>::try_from(params),
@@ -154,13 +110,11 @@ fn verify_data_unguarded(params: &[u8], statement: &[u8], proof: &[u8]) -> i32 {
     let Ok(tx) = data_reveal_from_bytes(statement) else {
         return GHOST_PROOFS_BAD_ARGUMENT;
     };
-    let Some(len) = serialized_len(proof) else {
-        return GHOST_PROOFS_MALFORMED_INPUT;
-    };
     let params = chain_params_from_bytes(params);
+    // Single-pass bounded decode + zero-padding framing + verification.
     // A fee above the reserve, a non-empty rule and every other failure but
     // a malformed proof are plain rejections.
-    match verify_salted_data_reveal(&params, &tx, &Proof::from_bytes(proof[..len].to_vec())) {
+    match verify_salted_data_reveal_framed(&params, &tx, proof) {
         Ok(()) => GHOST_PROOFS_ACCEPTED,
         Err(ProofError::MalformedProof) => GHOST_PROOFS_MALFORMED_INPUT,
         Err(_) => GHOST_PROOFS_REJECTED,
@@ -255,11 +209,8 @@ fn verify_hold_unguarded(params: &[u8], context: &[u8], proof: &[u8]) -> i32 {
     if ctx.check().is_err() {
         return GHOST_PROOFS_BAD_ARGUMENT;
     }
-    let Some(len) = serialized_len(proof) else {
-        return GHOST_PROOFS_MALFORMED_INPUT;
-    };
     let params = chain_params_from_bytes(params);
-    match verify_hold(&params, &ctx, &Proof::from_bytes(proof[..len].to_vec())) {
+    match verify_hold_framed(&params, &ctx, proof) {
         Ok(()) => GHOST_PROOFS_ACCEPTED,
         Err(ProofError::MalformedProof) => GHOST_PROOFS_MALFORMED_INPUT,
         Err(_) => GHOST_PROOFS_REJECTED,
@@ -380,11 +331,8 @@ fn verify_policy_unguarded(params: &[u8], statement: &[u8], proof: &[u8]) -> i32
         return GHOST_PROOFS_MALFORMED_INPUT;
     }
     let tx = policy_reveal_from_bytes(statement);
-    let Some(len) = serialized_len(proof) else {
-        return GHOST_PROOFS_MALFORMED_INPUT;
-    };
     let params = chain_params_from_bytes(params);
-    match verify_policy_reveal(&params, &tx, &Proof::from_bytes(proof[..len].to_vec())) {
+    match verify_policy_reveal_framed(&params, &tx, proof) {
         Ok(()) => GHOST_PROOFS_ACCEPTED,
         Err(ProofError::MalformedProof) => GHOST_PROOFS_MALFORMED_INPUT,
         Err(_) => GHOST_PROOFS_REJECTED,
@@ -493,11 +441,8 @@ fn verify_action_unguarded(params: &[u8], statement: &[u8], proof: &[u8]) -> i32
         return GHOST_PROOFS_MALFORMED_INPUT;
     }
     let s = know_action_from_bytes(statement);
-    let Some(len) = serialized_len(proof) else {
-        return GHOST_PROOFS_MALFORMED_INPUT;
-    };
     let params = chain_params_from_bytes(params);
-    match verify_know_action(&params, &s, &Proof::from_bytes(proof[..len].to_vec())) {
+    match verify_know_action_framed(&params, &s, proof) {
         Ok(()) => GHOST_PROOFS_ACCEPTED,
         Err(ProofError::MalformedProof) => GHOST_PROOFS_MALFORMED_INPUT,
         Err(_) => GHOST_PROOFS_REJECTED,
@@ -586,11 +531,8 @@ fn verify_preimage_unguarded(params: &[u8], statement: &[u8], proof: &[u8]) -> i
         return GHOST_PROOFS_MALFORMED_INPUT;
     }
     let s = know_preimage_from_bytes(statement);
-    let Some(len) = serialized_len(proof) else {
-        return GHOST_PROOFS_MALFORMED_INPUT;
-    };
     let params = chain_params_from_bytes(params);
-    match verify_know_preimage(&params, &s, &Proof::from_bytes(proof[..len].to_vec())) {
+    match verify_know_preimage_framed(&params, &s, proof) {
         Ok(()) => GHOST_PROOFS_ACCEPTED,
         Err(ProofError::MalformedProof) => GHOST_PROOFS_MALFORMED_INPUT,
         Err(_) => GHOST_PROOFS_REJECTED,

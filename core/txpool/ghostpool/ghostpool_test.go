@@ -487,8 +487,8 @@ func TestGhostPoolCapsAndRecheck(t *testing.T) {
 	if MaxBytes != MaxReveals*types.GhostPolicyRevealEnvelopeSize {
 		t.Fatalf("byte cap %d is not %d policy reveal envelopes", MaxBytes, MaxReveals)
 	}
-	if MaxBytes != 20_983_216 {
-		t.Fatalf("byte cap %d is not 20,983,216 bytes", MaxBytes)
+	if MaxBytes != 26_226_096 {
+		t.Fatalf("byte cap %d is not 26,226,096 bytes", MaxBytes)
 	}
 	f := newFixture(t, 7, nil)
 	p := f.newPool()

@@ -17,7 +17,7 @@ crate-type = ["staticlib", "rlib"]
 
 # The only dependency, pinned to one revision of the ghost repository.
 [dependencies]
-ghost-proofs = { git = "https://github.com/ghostcoin-core/ghost", rev = "602c4ece2f7ca94f15120168cae87798853feb35" }
+ghost-proofs = { git = "https://github.com/ghostcoin-core/ghost", rev = "88bb0c23f3ed753f556e16f56c5acee829457a09" }
 
 # No feature is on by default. unsettled-points-test is for tests only: it
 # turns on the test-only provers of ghost-proofs, such as the proof of holding

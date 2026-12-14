@@ -40,7 +40,7 @@ import (
 // reveal's fee. Each class's tip goes to the coinbase.
 func TestPolicyRevealBlockGas(t *testing.T) {
 	useStub(t)
-	if ghostpriv.GasPriv != 21_371_912 || ghostpriv.GasPolicy != 21_604_216 || ghostpriv.GasData != 21_090_372 {
+	if ghostpriv.GasPriv != 26_614_792 || ghostpriv.GasPolicy != 26_847_096 || ghostpriv.GasData != 26_333_252 {
 		t.Fatalf("G_PRIV %d, G_POLICY %d, G_DATA %d", ghostpriv.GasPriv, ghostpriv.GasPolicy, ghostpriv.GasData)
 	}
 	if ghostpriv.GasPolicy-ghostpriv.GasPriv != 16*(types.GhostPolicyRevealEnvelopeSize-types.GhostRevealEnvelopeSize)+(440_000-370_000)+ghostpriv.SlotOpenGas {
@@ -105,8 +105,8 @@ func TestPolicyRevealBlockGas(t *testing.T) {
 	if paid.data.Total.Gt(ghostpriv.DataReserve) {
 		t.Fatalf("data reveal fee %v above the reserve", paid.data.Total)
 	}
-	if want := new(uint256.Int).Mul(uint256.NewInt(21_090_372), paid.data.Price); !paid.data.BasePart.Eq(want) {
-		t.Fatalf("data reveal base part %v, want 21,090,372 times the price %v", paid.data.BasePart, want)
+	if want := new(uint256.Int).Mul(uint256.NewInt(26_333_252), paid.data.Price); !paid.data.BasePart.Eq(want) {
+		t.Fatalf("data reveal base part %v, want 26,333,252 times the price %v", paid.data.BasePart, want)
 	}
 	if paid.data.Total.Eq(paid.priv.Total) || paid.policy.Total.Eq(paid.priv.Total) {
 		t.Fatal("the classes share a window fee")

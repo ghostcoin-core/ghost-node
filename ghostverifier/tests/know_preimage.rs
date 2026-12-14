@@ -106,7 +106,7 @@ fn layout_round_trips() {
     let f = fixture();
     assert_eq!(PREIMAGE_STATEMENT_BYTES, 116);
     assert_eq!(PREIMAGE_CONTEXT_BYTES, 64);
-    assert_eq!(ACTION_PROOF_BYTES, 948_224);
+    assert_eq!(ACTION_PROOF_BYTES, 1_411_072);
     let s = know_preimage_from_bytes(f.statement.as_slice().try_into().unwrap());
     assert_eq!(s, test_statement());
     assert_eq!(know_preimage_to_bytes(&s).as_slice(), f.statement.as_slice());

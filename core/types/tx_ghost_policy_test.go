@@ -40,7 +40,7 @@ func testPolicyRevealEnvelope() []byte {
 }
 
 // TestPolicyRevealTypeAndGas checks the policy reveal type 0x53: its
-// envelope of 1,311,451 bytes, the three gas constants of the classes and
+// envelope of 1,639,131 bytes, the three gas constants of the classes and
 // that each type takes its own, that it is a reveal without a sender, never
 // taken for another reveal, every encoding round trip, and the typed receipt
 // round trip.
@@ -48,7 +48,7 @@ func TestPolicyRevealTypeAndGas(t *testing.T) {
 	if GhostPolicyRevealTxType != 0x53 {
 		t.Fatalf("type %#x", GhostPolicyRevealTxType)
 	}
-	if GhostPolicyRevealPayloadSize != 1_311_450 || GhostPolicyRevealEnvelopeSize != 1_311_451 {
+	if GhostPolicyRevealPayloadSize != 1_639_130 || GhostPolicyRevealEnvelopeSize != 1_639_131 {
 		t.Fatalf("payload %d, envelope %d", GhostPolicyRevealPayloadSize, GhostPolicyRevealEnvelopeSize)
 	}
 	// The three classes and their gas (spec 10, section 10).
@@ -58,9 +58,9 @@ func TestPolicyRevealTypeAndGas(t *testing.T) {
 		verify, extra uint64
 		want          uint64
 	}{
-		{"G_PRIV", GhostRevealGas, GhostRevealEnvelopeSize, 370_000, 0, 21_371_912},
-		{"G_POLICY", GhostPolicyRevealGas, GhostPolicyRevealEnvelopeSize, 440_000, 160_000, 21_604_216},
-		{"G_DATA", GhostDataRevealGas, GhostDataRevealEnvelopeSize, 92_300, 0, 21_090_372},
+		{"G_PRIV", GhostRevealGas, GhostRevealEnvelopeSize, 370_000, 0, 26_614_792},
+		{"G_POLICY", GhostPolicyRevealGas, GhostPolicyRevealEnvelopeSize, 440_000, 160_000, 26_847_096},
+		{"G_DATA", GhostDataRevealGas, GhostDataRevealEnvelopeSize, 92_300, 0, 26_333_252},
 	} {
 		if c.gas != c.want || c.gas != 16*c.envelope+21_000+c.verify+c.extra {
 			t.Errorf("%s is %d, want %d", c.name, c.gas, c.want)

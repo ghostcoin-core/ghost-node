@@ -24,6 +24,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/ghosttree"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/params/ghost"
 )
 
 // The public root (type 0x56): one root proof stands in for the signatures
@@ -38,7 +39,7 @@ import (
 //
 // The payload, after the type byte:
 //
-//	version (2, 0x0001) | chain id (8) | count (2) | root proof (1,310,720) | count bindings of 84 bytes
+//	version (2, 0x0001) | chain id (8) | count (2) | root proof (1,638,400) | count bindings of 84 bytes
 const (
 	// PublicRootVersion is the only version of the public root payload.
 	PublicRootVersion uint16 = 0x0001
@@ -79,7 +80,7 @@ const (
 // The errors of a public root. Each makes the block that includes the root
 // or its binding transactions invalid.
 var (
-	ErrPublicRootLength      = errors.New("public root is not a 0x56 envelope of 1,310,733 + 84 * count bytes")
+	ErrPublicRootLength      = errors.New("public root is not a 0x56 envelope of 1,638,413 + 84 * count bytes")
 	ErrPublicRootCount       = errors.New("public root count is not the count of its block's binding transactions")
 	ErrPublicRootVersion     = errors.New("public root version is not 1")
 	ErrPublicRootChainID     = errors.New("public root chain id is not this chain's")
@@ -89,6 +90,7 @@ var (
 	ErrPublicRootRepeated    = errors.New("block holds more than one public root")
 	ErrPublicRootMissing     = errors.New("binding transaction without a public root before it in its block")
 	ErrPublicKeyIdentity     = errors.New("binding key identity is not the one recorded in state")
+	ErrPublicKeyScheme       = errors.New("binding scheme is not the active ML-DSA scheme recorded in state")
 )
 
 // PublicRootInputs are the public inputs of a public root's proof, as the
@@ -164,20 +166,36 @@ func NewPublicRootInputs(chainID uint64, genesis common.Hash, bindings []types.G
 	return in
 }
 
+// IsPublicRootScheme reports whether scheme is an ML-DSA-capable scheme
+// supported by the public-root ML-DSA STARK circuit (0x0001 or 0x0003).
+func IsPublicRootScheme(scheme uint16) bool {
+	return scheme == types.GhostSchemeMLDSA44 || scheme == types.GhostSchemeMLDSA44Rescue
+}
+
 // NodeBinding is the binding the node builds for a binding transaction of
-// account whose transaction hash is txHash: the account, the key identity
-// read from st, the state at this point of the block, and the hash.
+// account whose transaction hash is txHash: the account, the ML-DSA-44
+// tr[0..32] key hash read from st (matching ghost-proofs mldsa::chunk::verify_slot),
+// and the hash.
 func NodeBinding(st types.GhostKeyIdentityReader, account common.Address, txHash common.Hash) types.GhostBinding {
-	return types.NewGhostBinding(account, types.GhostRecordedKeyIdentity(st, account), txHash)
+	return types.NewGhostBinding(account, types.GhostRecordedMLDSAKeyHash(st, account), txHash)
 }
 
 // CheckBinding checks the binding a binding transaction carries against the
-// one the node builds for it on st: the account must have a key identity
-// recorded, the carried key identity must be it (ErrPublicKeyIdentity) and
-// the carried transaction hash must be txHash (ErrPublicRootBinding). It
-// returns the node's binding.
+// one the node builds for it on st: the account must have an ML-DSA-capable
+// scheme and ML-DSA tr[0..32] key hash recorded in state, the carried key
+// identity must match it (ErrPublicKeyIdentity), and the carried transaction
+// hash must be txHash (ErrPublicRootBinding). It returns the node's binding.
 func CheckBinding(st types.GhostKeyIdentityReader, carried types.GhostBinding, txHash common.Hash) (types.GhostBinding, error) {
 	node := NodeBinding(st, carried.Account(), txHash)
+	recordedScheme := types.GhostRecordedKeyScheme(st, carried.Account())
+	if recordedScheme == 0 {
+		return node, fmt.Errorf("%w: account %v has no key recorded", ErrPublicKeyIdentity,
+			carried.Account().Hex())
+	}
+	if !IsPublicRootScheme(recordedScheme) {
+		return node, fmt.Errorf("%w: account %v has recorded scheme %#04x", ErrPublicKeyScheme,
+			carried.Account().Hex(), recordedScheme)
+	}
 	if recorded := node.KeyIdentity(); recorded == (common.Hash{}) || recorded != carried.KeyIdentity() {
 		return node, fmt.Errorf("%w: account %v, key identity %v, recorded %v", ErrPublicKeyIdentity,
 			carried.Account().Hex(), carried.KeyIdentity(), recorded)
@@ -187,6 +205,26 @@ func CheckBinding(st types.GhostKeyIdentityReader, carried types.GhostBinding, t
 			carried.Account().Hex(), carried.TxHash(), txHash)
 	}
 	return node, nil
+}
+
+// CheckBindingForBlock runs CheckBinding and additionally enforces that a
+// 0x57 binding transaction's declared scheme matches the account's recorded
+// ML-DSA scheme in state and has not been sunset at blockNumber.
+func CheckBindingForBlock(st types.GhostKeyIdentityReader, declaredScheme uint16, carried types.GhostBinding, txHash common.Hash, blockNumber uint64) (types.GhostBinding, uint16, error) {
+	node, err := CheckBinding(st, carried, txHash)
+	if err != nil {
+		return node, 0, err
+	}
+	recordedScheme := types.GhostRecordedKeyScheme(st, carried.Account())
+	if declaredScheme != recordedScheme {
+		return node, 0, fmt.Errorf("%w: account %v declared scheme %#04x, recorded %#04x",
+			ErrPublicKeyScheme, carried.Account().Hex(), declaredScheme, recordedScheme)
+	}
+	if recordedScheme == types.GhostSchemeMLDSA44Rescue && ghost.MLRescueSunset(blockNumber) {
+		return node, 0, fmt.Errorf("%w: account %v scheme 0x0003 sunset at block %d",
+			ErrPublicKeyScheme, carried.Account().Hex(), blockNumber)
+	}
+	return node, recordedScheme, nil
 }
 
 // PublicRoot is a decoded public root payload: its proof and the bindings it

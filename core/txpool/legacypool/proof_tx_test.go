@@ -36,7 +36,7 @@ import (
 
 // proofTxGas covers the intrinsic gas of a proof-carrying transaction whose
 // proof field is mostly zeros, with room for a prefix.
-const proofTxGas = 5_000_000
+const proofTxGas = 10_000_000
 
 var proofPolicy = common.HexToAddress("0x00000000000000000000000000000000c0ffee20")
 

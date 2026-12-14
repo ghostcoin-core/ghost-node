@@ -113,6 +113,9 @@ type policyFixture struct {
 func newPolicyFixture(t *testing.T, slots, extra int, gen func(pf *policyFixture, i int, b *core.BlockGen)) *policyFixture {
 	t.Helper()
 	f := newSpec(t)
+	if slots > 5 {
+		f.gspec.GasLimit = 45_000_000
+	}
 	alloc := genesisT.GenesisAlloc{
 		poolAddr:   {Balance: new(big.Int).Mul(oneGhost, big.NewInt(100))},
 		poolPolicy: {Code: poolPolicyRuntime, Balance: new(big.Int)},
@@ -720,8 +723,8 @@ func TestGhostPoolActionCapsSeparate(t *testing.T) {
 	if MaxActions != 8 {
 		t.Fatalf("action cap %d, want 8", MaxActions)
 	}
-	if MaxActionBytes != 7_594_984 {
-		t.Fatalf("action byte cap %d, want 7,594,984", MaxActionBytes)
+	if MaxActionBytes != 11_297_768 {
+		t.Fatalf("action byte cap %d, want 11,297,768", MaxActionBytes)
 	}
 	if MaxActionBytes != MaxActions*types.GhostPolicyActionEnvelopeSize {
 		t.Fatalf("action byte cap %d is not %d action envelopes", MaxActionBytes, MaxActions)
@@ -729,8 +732,8 @@ func TestGhostPoolActionCapsSeparate(t *testing.T) {
 	if MaxReveals != 16 {
 		t.Fatalf("reveal cap %d, want 16", MaxReveals)
 	}
-	if MaxBytes != 20_983_216 {
-		t.Fatalf("reveal byte cap %d, want 20,983,216", MaxBytes)
+	if MaxBytes != 26_226_096 {
+		t.Fatalf("reveal byte cap %d, want 26,226,096", MaxBytes)
 	}
 	if MaxBytes != MaxReveals*types.GhostPolicyRevealEnvelopeSize {
 		t.Fatalf("reveal byte cap %d is not %d policy reveal envelopes", MaxBytes, MaxReveals)

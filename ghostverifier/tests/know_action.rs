@@ -74,7 +74,7 @@ fn call(params: &[u8], statement: &[u8], proof: &[u8]) -> i32 {
 fn layout_round_trips() {
     let f = fixture();
     assert_eq!(ACTION_STATEMENT_BYTES, 228);
-    assert_eq!(ACTION_PROOF_BYTES, 948_224);
+    assert_eq!(ACTION_PROOF_BYTES, 1_411_072);
     let s = know_action_from_bytes(f.statement.as_slice().try_into().unwrap());
     assert_eq!(know_action_to_bytes(&s).as_slice(), f.statement.as_slice());
 }

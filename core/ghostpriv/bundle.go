@@ -36,7 +36,7 @@ import (
 //
 // The payload, after the type byte:
 //
-//	version (2, 0x0001) | chain id (8) | count (2) | root proof (1,310,720) | count bodies of 586 bytes
+//	version (2, 0x0001) | chain id (8) | count (2) | root proof (1,638,400) | count bodies of 586 bytes
 //
 // A body is a version 2 reveal payload without its proof field: the payload's
 // bytes 0 to 190 (version, chain id, marker, root, remainder, recipient, out
@@ -97,7 +97,7 @@ const (
 // invalid, before any change of the bundle's; a reveal of the bundle that
 // fails a state-dependent check is skipped instead (BundleSkip).
 var (
-	ErrBundleLength      = errors.New("bundle is not a 0x55 envelope of 1,310,733 + 586 * count bytes")
+	ErrBundleLength      = errors.New("bundle is not a 0x55 envelope of 1,638,413 + 586 * count bytes")
 	ErrBundleCount       = errors.New("bundle count is not 1 to 1,408")
 	ErrBundleVersion     = errors.New("bundle version is not 1")
 	ErrBundleChainID     = errors.New("bundle chain id is not this chain's")
