@@ -242,6 +242,11 @@ func ServiceGetBlockBodiesQuery(chain *core.BlockChain, query GetBlockBodiesRequ
 		if len(data) == 0 {
 			break // If we don't have this block's body, stop serving.
 		}
+		// Never let a multi-body reply cross maxMessageSize (a single large
+		// Ghost block body can be ~9 MiB on its own).
+		if len(bodies) > 0 && bytes+len(data)+1024 > maxMessageSize {
+			break
+		}
 		bodies = append(bodies, data)
 		bytes += len(data)
 	}

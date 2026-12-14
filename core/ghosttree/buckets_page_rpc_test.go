@@ -53,6 +53,7 @@ func TestGhostGetNoteBucketPagesAFloodedBucketOverRPC(t *testing.T) {
 	}
 	var parent common.Hash
 	var head *types.Header
+	byHash := make(map[common.Hash][]ghosttree.Record)
 	for number := uint64(0); number < 2; number++ {
 		var records []ghosttree.Record
 		if number == 1 {
@@ -73,10 +74,11 @@ func TestGhostGetNoteBucketPagesAFloodedBucketOverRPC(t *testing.T) {
 		head = &types.Header{ParentHash: parent, Number: new(big.Int).SetUint64(number), Difficulty: big.NewInt(1), BaseFee: big.NewInt(1), CoinTreeRoot: &coin, DataTreeRoot: &data, DataMarkerRoot: &marker}
 		rawdb.WriteHeader(db, head)
 		rawdb.WriteCanonicalHash(db, head.Hash(), number)
-		if err := history.ApplyBlock(head.Hash(), number, records); err != nil {
-			t.Fatal(err)
-		}
+		byHash[head.Hash()] = records
 		parent = head.Hash()
+	}
+	if err := history.Sync(head, func(h *types.Header) ([]ghosttree.Record, error) { return byHash[h.Hash()], nil }); err != nil {
+		t.Fatal(err)
 	}
 	if ghosttree.BucketBits(leaves) != 1 {
 		t.Fatal("tree is not of one bucket bit")

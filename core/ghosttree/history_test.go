@@ -128,6 +128,9 @@ func (c *testChain) insert(b *testBlock) {
 	if err := c.h.ApplyBlock(b.hash(), number, b.records); err != nil {
 		c.t.Fatalf("apply block %d: %v", number, err)
 	}
+	if err := writeHead(c.db, number, b.hash()); err != nil {
+		c.t.Fatalf("write head %d: %v", number, err)
+	}
 	c.blocks = append(c.blocks, b)
 }
 
@@ -149,6 +152,10 @@ func (c *testChain) rewind(number uint64) {
 		}
 		rawdb.DeleteCanonicalHash(c.db, b.header.Number.Uint64())
 		c.blocks = c.blocks[:len(c.blocks)-1]
+	}
+	head := c.head()
+	if err := writeHead(c.db, head.header.Number.Uint64(), head.hash()); err != nil {
+		c.t.Fatalf("write head %d: %v", head.header.Number, err)
 	}
 }
 

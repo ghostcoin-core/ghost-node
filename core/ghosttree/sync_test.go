@@ -444,3 +444,107 @@ func TestMarkerListsRollOver(t *testing.T) {
 		t.Errorf("list 1 after the reorg: %x, %v", enc, err)
 	}
 }
+
+// TestSyncResetCleansAfterInterruptedDeletion verifies that History.reset uses
+// prefix iteration rather than contiguous-prefix binary search: if a previous
+// reset crashed after removing position 0 and the head key while leaving higher
+// leaves and page roots behind, the next Sync still purges every stale record
+// and matches a fresh history.
+func TestSyncResetCleansAfterInterruptedDeletion(t *testing.T) {
+	c := newSyncChain(t)
+	old := c.branch(c.genesis, 1, 2, 2500, 10, 50, 5) // 5000 coin leaves -> completes page 0 + partial page 1
+	c.setHead(old[1])
+
+	// Simulate an interrupted reset: head is gone and position 0 (plus page 0)
+	// was deleted, leaving positions 1..4999 and page roots behind.
+	if err := rawdb.DeleteGhostTreeBlock(c.db, headKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := rawdb.DeleteGhostTreeLeaf(c.db, uint8(Coin), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := rawdb.DeleteGhostTreeLeaf(c.db, uint8(Data), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := rawdb.DeleteGhostTreePageRoot(c.db, uint8(Coin), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	// Plant an orphaned page root at page 5 as well.
+	if err := rawdb.WriteGhostTreePageRoot(c.db, uint8(Coin), 0, 5, common.Hash{0xde, 0xad}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sync to a smaller alternate branch; reset must clear all orphaned records.
+	fork := c.branch(c.genesis, 2, 1, 3, 2, 1, 1)
+	c.setHead(fork[0])
+	c.checkServed(fork[0])
+
+	if enc, err := rawdb.ReadGhostTreeLeaf(c.db, uint8(Coin), 0, 100); err != nil || enc != nil {
+		t.Fatalf("orphaned leaf at position 100 survived reset: %x, %v", enc, err)
+	}
+	if root, ok, err := rawdb.ReadGhostTreePageRoot(c.db, uint8(Coin), 0, 5); err != nil || ok {
+		t.Fatalf("orphaned page root 5 survived reset: %x, %v, %v", root, ok, err)
+	}
+
+	ref := newSyncChain(t)
+	for _, b := range c.ancestry(fork[0]) {
+		ref.add(b)
+	}
+	ref.setHead(fork[0])
+	// Block entries of the abandoned branch stay behind by design (comment on
+	// reset), so compare every leaf, page-root, tag and marker key.
+	got, want := historyContents(t, c.db), historyContents(t, ref.db)
+	for k := range got {
+		if len(k) >= len("ghost-tree-block-") && k[:len("ghost-tree-block-")] == "ghost-tree-block-" {
+			delete(got, k)
+		}
+	}
+	for k := range want {
+		if len(k) >= len("ghost-tree-block-") && k[:len("ghost-tree-block-")] == "ghost-tree-block-" {
+			delete(want, k)
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("history after interrupted reset has %d non-block keys, fresh sync has %d", len(got), len(want))
+	}
+}
+
+// TestNoteBucketRefusesMissingOrBehindOrNonCanonicalHead checks that
+// ReadNoteBucket refuses to serve buckets when the history head is absent,
+// behind the requested anchor, or no longer canonical.
+func TestNoteBucketRefusesMissingOrBehindOrNonCanonicalHead(t *testing.T) {
+	c := newSyncChain(t)
+	branchA := c.branch(c.genesis, 1, 2, 5, 1, 0, 0)
+	c.setHead(branchA[1])
+
+	// 1. Healthy synced head serves the bucket.
+	if b, err := ReadNoteBucket(c.h, Coin, 0, 0, 0, branchA[1].hash()); err != nil || len(b.Entries) != 10 {
+		t.Fatalf("synced bucket: %v, %v", b, err)
+	}
+
+	// 2. Missing head key (e.g. crashed reset or un-synced ApplyBlock) is refused.
+	if err := rawdb.DeleteGhostTreeBlock(c.db, headKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadNoteBucket(c.h, Coin, 0, 0, 0, branchA[1].hash()); !errors.Is(err, ErrHistoryNotReady) {
+		t.Fatalf("missing head: %v, want %v", err, ErrHistoryNotReady)
+	}
+
+	// 3. History head behind the anchor is refused even if block entry exists.
+	if err := writeHead(c.db, 1, branchA[0].hash()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadNoteBucket(c.h, Coin, 0, 0, 0, branchA[1].hash()); !errors.Is(err, ErrHistoryNotReady) {
+		t.Fatalf("head behind anchor: %v, want %v", err, ErrHistoryNotReady)
+	}
+
+	// 4. Non-canonical history head after chain reorg is refused.
+	if err := writeHead(c.db, 2, branchA[1].hash()); err != nil {
+		t.Fatal(err)
+	}
+	branchB := c.branch(branchA[0], 2, 1, 3, 0, 0, 0)
+	c.setCanonical(branchB[0]) // block 1 (branchA[0]) is still canonical, but history head is branchA[1] (non-canonical!)
+	if _, err := ReadNoteBucket(c.h, Coin, 0, 0, 0, branchA[0].hash()); !errors.Is(err, ErrHistoryNotReady) {
+		t.Fatalf("non-canonical history head: %v, want %v", err, ErrHistoryNotReady)
+	}
+}

@@ -217,7 +217,7 @@ func (rp *realProof) commit() *types.Transaction {
 	}
 	to := ghost.CommitEntryAddress
 	signer := types.NewGhostAccountSigner(types.LatestSigner(rp.gspec.Config), rp.genesis.Hash())
-	rp.commitTx = signAccountTransfer(signer, poolKey, 0, &to, oneGhost, big.NewInt(1_000_000_000), big.NewInt(100_000_000_000), 60_000+accountTxExtraGas, data)
+	rp.commitTx = signAccountTransfer(signer, poolKey, 0, &to, oneGhost, big.NewInt(1_000_000_000), big.NewInt(100_000_000_000), 60_000+ghost.CommitExecutionGas+accountTxExtraGas, data)
 	return rp.commitTx
 }
 

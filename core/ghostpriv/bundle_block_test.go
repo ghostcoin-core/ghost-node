@@ -332,15 +332,15 @@ func TestBundleSkippedRevealDoesNotStopTheRest(t *testing.T) {
 	if block == nil || block.Hash() != blocks[1].Hash() {
 		t.Fatal("the block with the bundle is not the head")
 	}
-	if block.GasUsed() != 7*ghostpriv.GasPriv {
-		t.Fatalf("block gas used %d, want 7 * G_PRIV", block.GasUsed())
+	if block.GasUsed() != types.GhostBundleGas(7) {
+		t.Fatalf("block gas used %d, want %d", block.GasUsed(), types.GhostBundleGas(7))
 	}
 	receipts := s.chain.GetReceiptsByHash(block.Hash())
 	if len(receipts) != 1 {
 		t.Fatalf("%d receipts", len(receipts))
 	}
 	r := receipts[0]
-	if r.Type != types.GhostBundleTxType || r.Status != types.ReceiptStatusSuccessful || r.GasUsed != 7*ghostpriv.GasPriv || r.TxHash != tx.Hash() {
+	if r.Type != types.GhostBundleTxType || r.Status != types.ReceiptStatusSuccessful || r.GasUsed != types.GhostBundleGas(7) || r.TxHash != tx.Hash() {
 		t.Fatalf("receipt: type %#x, status %d, gas %d", r.Type, r.Status, r.GasUsed)
 	}
 	if len(r.Logs) != 2 {
@@ -396,20 +396,28 @@ func TestBundleSkippedRevealDoesNotStopTheRest(t *testing.T) {
 		t.Fatalf("coinbase %v, want the reward and two tips %v", got, wantMiner)
 	}
 
-	// A full coin tree: every reveal is skipped, nothing changes, and the
-	// bundle is still valid.
+	// A full coin tree: every reveal is skipped, so the bundle pays zero fee
+	// and is rejected with ErrBundleAllSkipped without mutating state.
 	envB, stB := s.env(t)
 	fillCoinTree(stB, envB.Header.Number.Uint64())
 	root := stB.IntermediateRoot(true)
 	full, err := ghostpriv.ApplyBundle(stB, envB, stub, bundleEnvelope(t, s.bundle(s.reveal("full one", bundleTo(8), out), s.reveal("full two", bundleTo(9), out))))
-	if err != nil {
-		t.Fatalf("bundle on a full tree refused: %v", err)
+	if !errors.Is(err, ghostpriv.ErrBundleAllSkipped) {
+		t.Fatalf("all-skipped bundle on a full tree: %v, want %v", err, ghostpriv.ErrBundleAllSkipped)
 	}
 	if len(full) != 2 || !errors.Is(full[0].Err, ghostpriv.ErrRevealTree) || !errors.Is(full[1].Err, ghostpriv.ErrRevealTree) {
 		t.Fatalf("skips on a full tree: %v", full)
 	}
 	if stB.IntermediateRoot(true) != root || len(stB.Logs()) != 0 {
 		t.Fatal("a skipped reveal changed the state")
+	}
+
+	// A block carrying a bundle whose reveals are all skipped (e.g. already
+	// spent markers) is invalid and rejected on import with ErrBundleAllSkipped.
+	allBad := bundleTx(t, s.bundle(wrongFee, notARoot))
+	badBlocks, _ := s.build(t, func(b *core.BlockGen) { b.AddUncheckedTx(allBad) })
+	if err := s.insertBad(t, "all-skipped bundle", badBlocks); !errors.Is(err, ghostpriv.ErrBundleAllSkipped) {
+		t.Fatalf("block with all-skipped bundle imported with %v, want %v", err, ghostpriv.ErrBundleAllSkipped)
 	}
 }
 
@@ -595,7 +603,7 @@ func TestBundleMatchesLoneReveals(t *testing.T) {
 		if *bundled[1].Header().CoinTreeRoot != *lone[1].Header().CoinTreeRoot {
 			t.Fatalf("%s: coin tree roots differ", c.name)
 		}
-		if bundled[1].GasUsed() != uint64(len(c.bundle))*ghostpriv.GasPriv || lone[1].GasUsed() != uint64(len(c.lone))*ghostpriv.GasPriv {
+		if bundled[1].GasUsed() != types.GhostBundleGas(len(c.bundle)) || lone[1].GasUsed() != uint64(len(c.lone))*ghostpriv.GasPriv {
 			t.Fatalf("%s: gas used %d by the bundle, %d by the lone reveals", c.name, bundled[1].GasUsed(), lone[1].GasUsed())
 		}
 		if len(bundledReceipts[1]) != 1 || bundledReceipts[1][0].Type != types.GhostBundleTxType {

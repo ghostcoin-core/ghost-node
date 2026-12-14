@@ -105,3 +105,78 @@ func TestGasLimitAboveConsensusMaximumRejected(t *testing.T) {
 		}
 	}
 }
+
+// TestGasLimitBelowConsensusMinimumRejected checks that a header whose gas
+// limit drops below ghost.MinBlockGasLimit (28,000,000) is invalid, even when
+// the step down from its parent is within GasLimitBoundDivisor, so miners
+// cannot walk the block gas limit below what private reveals require.
+func TestGasLimitBelowConsensusMinimumRejected(t *testing.T) {
+	if ghost.MinBlockGasLimit != 28_000_000 {
+		t.Fatalf("consensus minimum gas limit %d, want 28,000,000", ghost.MinBlockGasLimit)
+	}
+	var (
+		engine = newTestEngine(t, testParams())
+		config = testConfig()
+		coin   = common.Hash{11}
+		data   = common.Hash{12}
+		marker = common.Hash{13}
+		parent = &types.Header{
+			Number:         new(big.Int),
+			GasLimit:       ghost.MinBlockGasLimit,
+			Time:           testGenesisAt,
+			Difficulty:     new(big.Int).Set(testDifficulty),
+			BaseFee:        big.NewInt(vars.InitialBaseFee),
+			UncleHash:      types.EmptyUncleHash,
+			CoinTreeRoot:   &coin,
+			DataTreeRoot:   &data,
+			DataMarkerRoot: &marker,
+		}
+		reader = newTestReader(config, parent)
+	)
+	child := func(gasLimit uint64) *types.Header {
+		h := &types.Header{
+			ParentHash: parent.Hash(),
+			Number:     big.NewInt(1),
+			GasLimit:   gasLimit,
+			Time:       parent.Time + testBlockTime,
+			BaseFee:    eip1559.CalcBaseFee(config, parent),
+		}
+		if err := engine.Prepare(reader, h); err != nil {
+			t.Fatal(err)
+		}
+		h.UncleHash = types.EmptyUncleHash
+		h.CoinTreeRoot, h.DataTreeRoot, h.DataMarkerRoot = &coin, &data, &marker
+		setLookupFields(h)
+		return h
+	}
+	step := parent.GasLimit/vars.GasLimitBoundDivisor - 1
+
+	for _, c := range []struct {
+		name     string
+		gasLimit uint64
+		want     error
+	}{
+		{"at the minimum", ghost.MinBlockGasLimit, nil},
+		{"one above the minimum", ghost.MinBlockGasLimit + 1, nil},
+		{"one below the minimum", ghost.MinBlockGasLimit - 1, errGasLimitBelowMin},
+		{"largest step below the minimum", ghost.MinBlockGasLimit - step, errGasLimitBelowMin},
+	} {
+		header := child(c.gasLimit)
+		err := engine.VerifyHeader(reader, header, false)
+		if c.want == nil && err != nil {
+			t.Errorf("%s: header rejected: %v", c.name, err)
+		}
+		if c.want != nil && !errors.Is(err, c.want) {
+			t.Errorf("%s: error %v, want %v", c.name, err, c.want)
+		}
+		_, results := engine.VerifyHeaders(reader, []*types.Header{header}, []bool{false})
+		select {
+		case batchErr := <-results:
+			if !sameError(batchErr, err) {
+				t.Errorf("%s: batch error %v, single %v", c.name, batchErr, err)
+			}
+		case <-time.After(time.Minute):
+			t.Fatalf("%s: no batch result", c.name)
+		}
+	}
+}

@@ -68,15 +68,15 @@ func TestCommitDataRejectedAtSubmission(t *testing.T) {
 	}
 	defer pool.Close()
 
-	sign := func(k *mldsa44.PrivateKey, nonce uint64, to common.Address, value *big.Int, data []byte) *types.Transaction {
+	signWithGas := func(k *mldsa44.PrivateKey, nonce uint64, to *common.Address, value *big.Int, data []byte, gas uint64) *types.Transaction {
 		signer := types.NewGhostAccountSigner(types.LatestSigner(gspec.Config), genesis)
 		tx, err := types.SignGhostAccountTx(signer, k, &types.GhostAccountTx{
 			ChainID:   gspec.Config.GetChainID(),
 			Nonce:     nonce,
 			GasTipCap: big.NewInt(vars.InitialBaseFee),
 			GasFeeCap: big.NewInt(100 * vars.InitialBaseFee),
-			Gas:       60_000 + txGas,
-			To:        &to,
+			Gas:       gas,
+			To:        to,
 			Value:     value,
 			Data:      data,
 		})
@@ -84,6 +84,9 @@ func TestCommitDataRejectedAtSubmission(t *testing.T) {
 			t.Fatal(err)
 		}
 		return tx
+	}
+	sign := func(k *mldsa44.PrivateKey, nonce uint64, to common.Address, value *big.Int, data []byte) *types.Transaction {
+		return signWithGas(k, nonce, &to, value, data, 60_000+txGas+ghost.CommitExecutionGas)
 	}
 	// send submits tx as eth_sendRawTransaction does: one local transaction,
 	// added synchronously.
@@ -187,5 +190,90 @@ func TestCommitDataRejectedAtSubmission(t *testing.T) {
 	}
 	if head := chain.CurrentBlock(); head.Hash() != blocks[0].Hash() {
 		t.Fatalf("chain head %d %x, want the block with the commit", head.Number, head.Hash())
+	}
+
+	// A valid commit carrying less than base intrinsic + ghost.CommitExecutionGas
+	// is rejected by the transaction pool with core.ErrIntrinsicGas.
+	underGassed := signWithGas(key, 1, &ghost.CommitEntryAddress, oneGhost, valid, 60_000+txGas)
+	if err := send(underGassed); !errors.Is(err, core.ErrIntrinsicGas) {
+		t.Fatalf("under-gassed commit error %v, want %v", err, core.ErrIntrinsicGas)
+	}
+}
+
+// TestEIP3860BlockBasedEnforcedInTxPool checks that when a chain activates
+// EIP-3860 by block number (EIP3860FBlock = 0, EIP3860FTime = nil, as Ghost
+// does), the txpool enforces MaxInitCodeSize and EIP-3860 initcode word gas
+// rather than bypassing both checks.
+func TestEIP3860BlockBasedEnforcedInTxPool(t *testing.T) {
+	var (
+		gspec    = ghost.InternalNetGenesis()
+		engine   = ethash.NewFaker()
+		oneGhost = new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil)
+	)
+	if gspec.Config.GetEIP3860TransitionTime() != nil || gspec.Config.GetEIP3860Transition() == nil {
+		t.Fatalf("expected block-based EIP-3860 config, got block=%v time=%v", gspec.Config.GetEIP3860Transition(), gspec.Config.GetEIP3860TransitionTime())
+	}
+	key, _, from := testAccount(0x48)
+	gspec.Alloc = genesisT.GenesisAlloc{from: {Balance: new(big.Int).Mul(oneGhost, big.NewInt(100))}}
+	db := rawdb.NewMemoryDatabase()
+	chain, err := core.NewBlockChain(db, nil, gspec, nil, engine, vm.Config{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chain.Stop()
+	genesis := chain.Genesis().Hash()
+
+	legacy := New(testTxPoolConfig, chain)
+	pool, err := txpool.New(testTxPoolConfig.PriceLimit, chain, []txpool.SubPool{legacy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	signer := types.NewGhostAccountSigner(types.LatestSigner(gspec.Config), genesis)
+	signCreate := func(data []byte, gas uint64) *types.Transaction {
+		tx, err := types.SignGhostAccountTx(signer, key, &types.GhostAccountTx{
+			ChainID:   gspec.Config.GetChainID(),
+			Nonce:     0,
+			GasTipCap: big.NewInt(vars.InitialBaseFee),
+			GasFeeCap: big.NewInt(100 * vars.InitialBaseFee),
+			Gas:       gas,
+			Value:     new(big.Int),
+			Data:      data,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+
+	// 1. Oversized initcode (> MaxInitCodeSize) must be rejected with ErrMaxInitCodeSizeExceeded.
+	oversized := make([]byte, vars.MaxInitCodeSize+1)
+	if err := pool.Add([]*types.Transaction{signCreate(oversized, 10_000_000)}, true, true)[0]; !errors.Is(err, core.ErrMaxInitCodeSizeExceeded) {
+		t.Fatalf("oversized initcode error %v, want %v", err, core.ErrMaxInitCodeSizeExceeded)
+	}
+
+	// 2. Initcode within MaxInitCodeSize whose gas covers pre-3860 intrinsic gas
+	// but NOT the EIP-3860 initcode word cost (2 gas per 32-byte word) must be
+	// rejected with core.ErrIntrinsicGas.
+	initCode := make([]byte, 32*1024) // 1024 words -> 2048 extra gas under EIP-3860
+	baseNo3860, err := core.IntrinsicGas(initCode, nil, true, true, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	with3860, err := core.IntrinsicGas(initCode, nil, true, true, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if with3860 <= baseNo3860 {
+		t.Fatalf("expected EIP-3860 gas %d > non-3860 gas %d", with3860, baseNo3860)
+	}
+	extraSigGas := txGas - vars.TxGas
+	if err := pool.Add([]*types.Transaction{signCreate(initCode, baseNo3860+extraSigGas)}, true, true)[0]; !errors.Is(err, core.ErrIntrinsicGas) {
+		t.Fatalf("initcode missing EIP-3860 word gas error %v, want %v", err, core.ErrIntrinsicGas)
+	}
+	// Supplying the full EIP-3860 intrinsic gas + ML-DSA extra gas is accepted.
+	if err := pool.Add([]*types.Transaction{signCreate(initCode, with3860+extraSigGas)}, true, true)[0]; err != nil {
+		t.Fatalf("initcode with EIP-3860 word gas rejected: %v", err)
 	}
 }

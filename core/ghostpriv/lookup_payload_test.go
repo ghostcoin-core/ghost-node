@@ -122,7 +122,7 @@ func TestLookupTagPayload(t *testing.T) {
 		value *big.Int
 	}{{ghost.CommitEntryAddress, oneGhost}, {ghost.DataCommitEntryAddress, ghostpriv.DataReserve.ToBig()}} {
 		cp := st.Copy()
-		if _, err := applyTx(chain, cp, env.Header, f.callTx(keyA, 0, to.addr, to.value, zero, 60_000)); !errors.Is(err, ghostpriv.ErrCommitLookupTag) {
+		if _, err := applyTx(chain, cp, env.Header, f.callTx(keyA, 0, to.addr, to.value, zero, 60_000+ghost.CommitExecutionGas)); !errors.Is(err, ghostpriv.ErrCommitLookupTag) {
 			t.Errorf("zero tag to %x: %v, want %v", to.addr, err, ghostpriv.ErrCommitLookupTag)
 		}
 		if coinLeafCount(cp) != 0 {
@@ -135,10 +135,10 @@ func TestLookupTagPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	cp := st.Copy()
-	if r, err := applyTx(chain, cp, env.Header, f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, data, 60_000)); err != nil || r.Status != types.ReceiptStatusSuccessful {
+	if r, err := applyTx(chain, cp, env.Header, f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, data, 60_000+ghost.CommitExecutionGas)); err != nil || r.Status != types.ReceiptStatusSuccessful {
 		t.Fatalf("tagged commit: %v", err)
 	}
-	if r, err := applyTx(chain, cp, env.Header, f.callTx(keyA, 1, ghost.DataCommitEntryAddress, ghostpriv.DataReserve.ToBig(), ddata, 60_000)); err != nil || r.Status != types.ReceiptStatusSuccessful {
+	if r, err := applyTx(chain, cp, env.Header, f.callTx(keyA, 1, ghost.DataCommitEntryAddress, ghostpriv.DataReserve.ToBig(), ddata, 60_000+ghost.CommitExecutionGas)); err != nil || r.Status != types.ReceiptStatusSuccessful {
 		t.Fatalf("tagged data commit: %v", err)
 	}
 	if got, ok, err := ghosttree.LookupEntry(cp, ghosttree.Coin, 0); err != nil || !ok || got != tag {
@@ -174,7 +174,7 @@ func TestLookupTagPayload(t *testing.T) {
 	blocks, _ := f.generate(3, func(i int, b *core.BlockGen) {
 		switch i {
 		case 0:
-			b.AddTx(f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, data, 60_000))
+			b.AddTx(f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, data, 60_000+ghost.CommitExecutionGas))
 		case 2:
 			fee := genWindowFee(t, b).Total
 			rest := new(uint256.Int).Sub(c.value, out)

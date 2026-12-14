@@ -234,7 +234,7 @@ func (f *fixture) commitTx(key *mldsa44.PrivateKey, nonce uint64, c coin) *types
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return f.callTx(key, nonce, ghost.CommitEntryAddress, c.value.ToBig(), data, 60_000)
+	return f.callTx(key, nonce, ghost.CommitEntryAddress, c.value.ToBig(), data, 60_000+ghost.CommitExecutionGas)
 }
 
 // newReveal is a reveal of the given fields with the stub proof of its

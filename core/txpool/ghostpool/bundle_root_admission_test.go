@@ -159,27 +159,32 @@ func TestGhostPoolBundleRootAdmission(t *testing.T) {
 		t.Fatalf("invalid root again: peer has %d tokens left, want %d", tokens, PeerRevealsPerBlock-1)
 	}
 
-	// A bundle takes count times G_PRIV, so one of two reveals is over the
-	// block gas limit of 30,000,000 and no block can include it: refused
-	// before its root is verified, charged to the peer but no failed proof
-	// of it, and not remembered, as a higher limit would take it.
-	r3, r4 := f.bundledReveal(testMarker(3), fee), f.bundledReveal(testMarker(4), fee)
-	two := bundleTx(t, f.bundleOf(r3, r4))
-	if two.Gas() <= f.chain.CurrentBlock().GasLimit {
-		t.Fatalf("a bundle of two reveals takes %d gas, within the block gas limit %d", two.Gas(), f.chain.CurrentBlock().GasLimit)
+	// A bundle charges G_PRIV for the root STARK plus GhostBundlePerRevealGas
+	// for each additional reveal, so a 2-reveal bundle fits inside the 30M gas
+	// limit, while a 32-reveal bundle exceeds it and is refused before its root
+	// is verified, charged to the peer with no failed proof, and not remembered.
+	overReveals := make([]*ghostpriv.Reveal, 32)
+	for i := range overReveals {
+		overReveals[i] = f.bundledReveal(testMarker(100+i), fee)
 	}
-	requireErr(t, addOne(p, "peer-b", two), txpool.ErrGasLimit, "bundle over the block gas limit")
+	overGas := bundleTx(t, f.bundleOf(overReveals...))
+	if overGas.Gas() <= f.chain.CurrentBlock().GasLimit {
+		t.Fatalf("a bundle of %d reveals takes %d gas, within the block gas limit %d", len(overReveals), overGas.Gas(), f.chain.CurrentBlock().GasLimit)
+	}
+	requireErr(t, addOne(p, "peer-b", overGas), txpool.ErrGasLimit, "bundle over the block gas limit")
 	expect("bundle over the block gas limit", 0, 0)
 	failedOf("bundle over the block gas limit", "peer-b", 0)
 	if tokens := peerState(p, "peer-b").tokens; tokens != PeerRevealsPerBlock-2 {
 		t.Fatalf("bundle over the block gas limit: peer has %d tokens left, want %d", tokens, PeerRevealsPerBlock-2)
 	}
-	if err := addOne(p, "peer-b", two); errors.Is(err, ErrRejectedBefore) || !errors.Is(err, txpool.ErrGasLimit) {
+	if err := addOne(p, "peer-b", overGas); errors.Is(err, ErrRejectedBefore) || !errors.Is(err, txpool.ErrGasLimit) {
 		t.Fatalf("bundle over the block gas limit again: error %v, want ErrGasLimit and not remembered", err)
 	}
-	// A bundle of one reveal fits.
-	if gas := types.GhostBundleGas(1); gas > f.chain.CurrentBlock().GasLimit {
-		t.Fatalf("a bundle of one reveal takes %d gas, above the block gas limit", gas)
+	// Bundles of 1 and 2 reveals fit within the 30,000,000 block gas limit.
+	for _, n := range []int{1, 2} {
+		if gas := types.GhostBundleGas(n); gas > f.chain.CurrentBlock().GasLimit {
+			t.Fatalf("a bundle of %d reveals takes %d gas, above the block gas limit", n, gas)
+		}
 	}
 
 	// The failed proof limit is shared with the reveals, in either order:
@@ -311,13 +316,16 @@ func TestGhostPoolBundleRootAdmission(t *testing.T) {
 		t.Fatal("a held bundle with unspent markers was dropped on recheck")
 	}
 
-	// The bundle cap: a local bundle fills it, and the next is refused before
-	// its root is verified.
-	local := bundleTx(t, f.bundleOf(f.bundledReveal(testMarker(41), fee)))
+	// A 2-reveal bundle is admitted and ranks ahead of a single reveal paying
+	// the same per-reveal fee because its summed cover-rule tip is higher.
+	local := bundleTx(t, f.bundleOf(f.bundledReveal(testMarker(41), fee), f.bundledReveal(testMarker(43), fee)))
 	if err := addOne(p, "", local); err != nil {
-		t.Fatalf("local bundle refused: %v", err)
+		t.Fatalf("local 2-reveal bundle refused: %v", err)
 	}
 	expect("local bundle", 0, 1)
+	if pending := p.PendingReveals(); len(pending) != 2 || pending[0].Hash() != local.Hash() {
+		t.Fatalf("pending order: got %d txs with first %x, want 2-reveal bundle %x first", len(pending), pending[0].Hash(), local.Hash())
+	}
 	requireErr(t, addOne(p, "peer-h", bundleTx(t, f.bundleOf(f.bundledReveal(testMarker(42), fee)))), ErrPoolFull, "bundle over the cap")
 	expect("bundle over the cap", 0, 0)
 	if n, _ := p.Stats(); n != MaxBundles {
@@ -337,7 +345,7 @@ func TestGhostPoolBundleRootAdmission(t *testing.T) {
 	sized := uint32(invalid.Size())
 	keep := p.FilterAnnounced("peer-i",
 		[]byte{types.GhostBundleTxType, types.GhostBundleTxType, types.GhostBundleTxType, types.GhostBundleTxType},
-		[]uint32{sized, sized + 1, uint32(1 + types.GhostBundleFixedSize), uint32(two.Size())},
+		[]uint32{sized, sized + 1, uint32(1 + types.GhostBundleFixedSize), uint32(overGas.Size())},
 		[]common.Hash{{0x55, 1}, {0x55, 2}, {0x55, 3}, {0x55, 4}})
 	if !keep[0] || keep[1] || keep[2] || keep[3] {
 		t.Fatalf("announced bundles kept %v, want only the one of a count's size within the gas limit", keep)

@@ -222,23 +222,22 @@ func checkBundle(t *testing.T, doc string) {
 		"`ghostpriv.ApplyBundle`",
 	)
 
-	// The gas: count times G_PRIV, which the consensus block gas limit
-	// bounds to one reveal.
+	// The gas: G_PRIV once for the root proof plus GhostBundlePerRevealGas per
+	// additional reveal, fitting up to 31 reveals under the 30M block gas limit.
 	gas := section(t, privateDoc, doc, "### Bundle gas and receipt")
-	one, two := types.GhostBundleGas(1), types.GhostBundleGas(2)
-	if one != types.GhostRevealGas || two != 2*types.GhostRevealGas {
-		t.Fatalf("bundle gas %d, %d is not count times G_PRIV %d", one, two, types.GhostRevealGas)
+	one, maxFit, over := types.GhostBundleGas(1), types.GhostBundleGas(31), types.GhostBundleGas(32)
+	if one != types.GhostRevealGas || maxFit != types.GhostRevealGas+30*types.GhostBundlePerRevealGas {
+		t.Fatalf("bundle gas %d, %d does not match G_PRIV + (count-1)*GhostBundlePerRevealGas", one, maxFit)
 	}
-	if one > ghost.MaxBlockGasLimit || two <= ghost.MaxBlockGasLimit {
-		t.Errorf("the document says a block holds a bundle of one reveal and no more: %d and %d gas against %d",
-			one, two, ghost.MaxBlockGasLimit)
+	if maxFit > ghost.MaxBlockGasLimit || over <= ghost.MaxBlockGasLimit {
+		t.Errorf("the document says a block holds up to 31 reveals and no more: %d and %d gas against %d",
+			maxFit, over, ghost.MaxBlockGasLimit)
 	}
 	requireAll(t, where+", gas", gas,
-		"`count x G_PRIV`", "`types.GhostBundleGas`", "skipped reveals included",
+		"`G_PRIV + (count - 1) x GhostBundlePerRevealGas`", "`types.GhostBundleGas`", "skipped reveals included",
 		"maximum block gas limit of "+comma(ghost.MaxBlockGasLimit),
-		"a bundle of one reveal, "+comma(one)+" gas",
-		"a bundle of two takes "+comma(two)+" gas and fits no block",
-		"only a bundle of one reveal can be mined",
+		"a bundle of one reveal ("+comma(one)+" gas) up to 31 reveals",
+		"("+comma(maxFit)+" gas); a bundle of 32 reveals takes "+comma(over)+" gas and fits no",
 		"`txpool.ErrGasLimit` and before any verification",
 		"a skipped reveal pays none",
 		"typed receipt of type "+typeByte(types.GhostBundleTxType)+", status 1",

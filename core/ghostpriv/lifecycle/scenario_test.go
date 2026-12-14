@@ -30,7 +30,7 @@ import (
 	"github.com/holiman/uint256"
 )
 
-const commitGas = 60_000
+const commitGas = 60_000 + ghost.CommitExecutionGas
 
 var (
 	oneGhost = new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil)

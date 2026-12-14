@@ -260,7 +260,7 @@ func (d *realData) commitTxs() []*types.Transaction {
 		if err != nil {
 			d.t.Fatal(err)
 		}
-		d.commits = append(d.commits, signAccountTransfer(signer, poolKey, uint64(i), &to, ghostpriv.DataReserve.ToBig(), big.NewInt(1_000_000_000), big.NewInt(100_000_000_000), 60_000+accountTxExtraGas, data))
+		d.commits = append(d.commits, signAccountTransfer(signer, poolKey, uint64(i), &to, ghostpriv.DataReserve.ToBig(), big.NewInt(1_000_000_000), big.NewInt(100_000_000_000), 60_000+ghost.CommitExecutionGas+accountTxExtraGas, data))
 	}
 	return d.commits
 }

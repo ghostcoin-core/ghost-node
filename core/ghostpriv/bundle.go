@@ -104,6 +104,7 @@ var (
 	ErrBundleBody        = errors.New("bundle body is not a version 2 reveal")
 	ErrBundleProof       = errors.New("bundle root proof rejected")
 	ErrBundleUnsupported = errors.New("proof verifier does not verify bundle roots")
+	ErrBundleAllSkipped  = errors.New("bundle executed zero reveals")
 )
 
 // BundleInputs are the public inputs of a bundle's root proof, as the node
@@ -420,6 +421,10 @@ func ApplyBundle(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte) 
 		}
 		st.RevertToSnapshot(snap)
 		skipped = append(skipped, BundleSkip{Index: i, Err: err})
+	}
+	if len(skipped) == len(b.Reveals) {
+		st.RevertToSnapshot(start)
+		return skipped, ErrBundleAllSkipped
 	}
 	return skipped, nil
 }

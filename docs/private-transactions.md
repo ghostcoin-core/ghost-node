@@ -391,23 +391,22 @@ spent (a marker repeated within the bundle included), the backstop and room
 in the coin tree for the remainder. A reveal that fails one is skipped: it
 pays nothing and writes nothing, no marker, no log and no total, and the rest
 of the bundle runs. A reveal that passes makes the very change a lone reveal
-makes (`ghostpriv.ApplyBundle`). An ancestry the node cannot read is the
+makes (`ghostpriv.ApplyBundle`). A bundle whose every reveal is skipped pays
+no fee and is rejected with `ErrBundleAllSkipped`, invalidating the block
+without mutating state. An ancestry the node cannot read is the
 block's failure, not the reveal's.
 
 ### Bundle gas and receipt
 
-A bundle takes `count x G_PRIV` gas from the block gas pool
-(`types.GhostBundleGas`), the gas the same reveals take as lone reveals,
-skipped reveals included; a block whose pool holds less is invalid. At the
+A bundle takes `G_PRIV + (count - 1) x GhostBundlePerRevealGas` gas from the
+block gas pool (`types.GhostBundleGas`), paying `G_PRIV` once for the single
+root proof plus `GhostBundlePerRevealGas` (109,376 gas) per additional reveal
+body, skipped reveals included; a block whose pool holds less is invalid. At the
 consensus maximum block gas limit of 30,000,000
 ([account transactions](account-transactions.md#block-gas-limit-and-message-size))
-a block holds a bundle of one reveal, 26,614,792 gas; a bundle of two takes
-53,229,584 gas and fits no block. This is the rule of record: a bundle is
-charged as the reveals it carries, so a block's gas still bounds the reveals
-it applies and the state it writes, whatever proof stands in for theirs.
-A cheaper gas for bundled reveals would change consensus and needs measured
-costs first. Until then only a bundle of one reveal can be mined, and the
-reveal pool refuses, with `txpool.ErrGasLimit` and before any verification,
+a block holds a bundle of one reveal (26,614,792 gas) up to 31 reveals
+(29,896,072 gas); a bundle of 32 reveals takes 30,005,448 gas and fits no
+block. The reveal pool refuses, with `txpool.ErrGasLimit` and before any verification,
 a bundle whose gas is above the head's block gas limit, and never fetches
 one announced with such a count. The bundle has no gas price of its own:
 each applied reveal pays its window fee as a lone reveal does, and a skipped

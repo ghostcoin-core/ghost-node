@@ -48,7 +48,7 @@ import (
 const (
 	supplyBlockSpacing = 10
 	supplySealTimeout  = 2 * time.Minute
-	supplyCommitGas    = 60_000
+	supplyCommitGas    = 60_000 + ghost.CommitExecutionGas
 	supplyTransferGas  = 21_000
 	supplyPayerSeed    = 0x5c
 )

@@ -23,3 +23,8 @@ package ghost
 // carries a block under the 10 MiB message cap; the measured sizes are
 // recorded in docs/account-transactions.md.
 const MaxBlockGasLimit uint64 = 30_000_000
+
+// MinBlockGasLimit is the consensus minimum of a block's gas limit. It stays
+// strictly above the largest native reveal class (G_POLICY = 26,847,096) so
+// miners cannot vote the block gas limit down to censor private transactions.
+const MinBlockGasLimit uint64 = 28_000_000

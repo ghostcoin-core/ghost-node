@@ -20,7 +20,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -273,26 +272,6 @@ func (h *History) checkLayout() error {
 	return nil
 }
 
-// storedCount returns the number of records stored in a tree, counting the
-// keys only: unlike countAt it decodes nothing, so it also counts a history
-// whose records are in an older layout, which reset must remove.
-func (h *History) storedCount(kind Kind, treeIndex uint64) (uint64, error) {
-	lo, hi := uint64(0), h.p.capacity()
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		enc, err := rawdb.ReadGhostTreeLeaf(h.db, uint8(kind), treeIndex, uint32(mid))
-		if err != nil {
-			return 0, err
-		}
-		if enc != nil {
-			lo = mid + 1
-		} else {
-			hi = mid
-		}
-	}
-	return lo, nil
-}
-
 // reset removes the head, the markers of the tag and spent-marker indexes
 // and every record, page root, tag key and spent-marker entry, whatever the
 // layout of the records. Block entries stay behind, as no list of them is
@@ -322,29 +301,14 @@ func (h *History) reset() error {
 	if err := flush(true); err != nil {
 		return err
 	}
-	for _, kind := range storedKinds {
-		for index := uint64(0); ; index++ {
-			count, err := h.storedCount(kind, index)
-			if err != nil {
-				return err
-			}
-			for pos := uint64(0); pos < count; pos++ {
-				if err := rawdb.DeleteGhostTreeLeaf(batch, uint8(kind), index, uint32(pos)); err != nil {
-					return err
-				}
-				if kind.valid() && (pos+1)%PageLeaves == 0 {
-					if err := rawdb.DeleteGhostTreePageRoot(batch, uint8(kind), index, uint32(pos/PageLeaves)); err != nil {
-						return err
-					}
-				}
-				if err := flush(false); err != nil {
-					return err
-				}
-			}
-			if count < h.p.capacity() || index == math.MaxUint64 {
-				break
-			}
-		}
+	// Delete every leaf and page root by prefix iteration rather than
+	// contiguous-prefix binary search so an interrupted reset leaves no
+	// unreachable keys behind on restart.
+	if err := rawdb.DeleteGhostTreeLeaves(h.db, batch, func() error { return flush(false) }); err != nil {
+		return err
+	}
+	if err := rawdb.DeleteGhostTreePageRoots(h.db, batch, func() error { return flush(false) }); err != nil {
+		return err
 	}
 	// Tag keys are removed by their own range, which also takes any left
 	// without a record.

@@ -861,7 +861,7 @@ func TestWorkerIncludesPendingReveal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	commit := signed(0, ghost.CommitEntryAddress, oneGhost, commitData, 60_000+testAccountGas)
+	commit := signed(0, ghost.CommitEntryAddress, oneGhost, commitData, 60_000+testAccountGas+ghost.CommitExecutionGas)
 
 	// Block 1 commits one GHOST, so that the hidden set holds what the
 	// reveal takes.
@@ -972,5 +972,155 @@ func TestWorkerIncludesPendingReveal(t *testing.T) {
 	ghostPool.Reset(parent, chain.CurrentBlock())
 	if ghostPool.Has(reveal.Hash()) {
 		t.Fatal("the reveal pool still holds the mined reveal")
+	}
+}
+
+// TestWorkerIncludesPendingBundle checks that the miner worker takes a
+// multi-reveal 0x55 bundle from the reveal pool into a 30M-gas block,
+// executes all reveals, credits both recipients and the coinbase tips, and
+// produces a block that imports cleanly.
+func TestWorkerIncludesPendingBundle(t *testing.T) {
+	t.Cleanup(ghostpriv.SetVerifier(ghostprivtest.Verifier{}))
+
+	var (
+		gspec    = ghost.InternalNetGenesis()
+		engine   = ethash.NewFaker()
+		oneGhost = new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil)
+		chainID  = gspec.Config.GetChainID()
+	)
+	gspec.Alloc = genesisT.GenesisAlloc{testBankAddress: {Balance: new(big.Int).Mul(oneGhost, big.NewInt(100))}}
+	genesisHash := core.GenesisToBlock(gspec, nil).Hash()
+	signed := func(nonce uint64, to common.Address, value *big.Int, data []byte, gas uint64) *types.Transaction {
+		return signTestTx(gspec.Config, genesisHash, testBankAccountKey, &types.GhostAccountTx{
+			Nonce:     nonce,
+			GasTipCap: big.NewInt(vars.InitialBaseFee),
+			GasFeeCap: big.NewInt(100 * vars.InitialBaseFee),
+			Gas:       gas,
+			To:        &to,
+			Value:     value,
+			Data:      data,
+		})
+	}
+	commitData, err := ghostpriv.SaltedCommitData(ghosttree.K("ghost/test-coin-f", []byte("worker-bundle")), make([]byte, ghostpriv.SaltSize), make([]byte, ghostpriv.NoteSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := signed(0, ghost.CommitEntryAddress, new(big.Int).Mul(oneGhost, big.NewInt(2)), commitData, 60_000+testAccountGas+ghost.CommitExecutionGas)
+
+	_, blocks, _ := core.GenerateChainWithGenesis(gspec, engine, 1, func(i int, b *core.BlockGen) {
+		b.SetCoinbase(testUserAddress)
+		b.AddTx(commit)
+	})
+	db := rawdb.NewMemoryDatabase()
+	chain, err := core.NewBlockChain(db, nil, gspec, nil, engine, vm.Config{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chain.Stop()
+	if _, err := chain.InsertChain(blocks); err != nil {
+		t.Fatal(err)
+	}
+	ghostPool := ghostpool.New(chain)
+	pool, err := txpool.New(testTxPoolConfig.PriceLimit, chain, []txpool.SubPool{legacypool.New(testTxPoolConfig, chain), ghostPool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	backend := &testWorkerBackend{db: db, chain: chain, txPool: pool, genesis: gspec}
+
+	genesis := chain.Genesis()
+	fee, err := ghostpriv.WindowFee(genesis.BaseFee())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out1, out2 := uint256.NewInt(1_000_000), uint256.NewInt(2_000_000)
+	rec1, rec2 := common.Address{0x55, 0x01}, common.Address{0x55, 0x02}
+	r1 := &ghostpriv.Reveal{
+		Version:      ghostpriv.RevealVersion,
+		RemainderTag: [16]byte{0x7a, 0x01},
+		ChainID:      chainID.Uint64(),
+		Marker:       ghosttree.K("ghost/test-marker", []byte("worker bundle 1")),
+		Root:         *genesis.Header().CoinTreeRoot,
+		Remainder:    ghosttree.K("ghost/test-remainder", []byte("worker bundle rem 1")),
+		Recipient:    rec1,
+		Out:          out1,
+		Fee:          fee.Total,
+	}
+	r2 := &ghostpriv.Reveal{
+		Version:      ghostpriv.RevealVersion,
+		RemainderTag: [16]byte{0x7a, 0x02},
+		ChainID:      chainID.Uint64(),
+		Marker:       ghosttree.K("ghost/test-marker", []byte("worker bundle 2")),
+		Root:         *genesis.Header().CoinTreeRoot,
+		Remainder:    ghosttree.K("ghost/test-remainder", []byte("worker bundle rem 2")),
+		Recipient:    rec2,
+		Out:          out2,
+		Fee:          fee.Total,
+	}
+	bundle := &ghostpriv.Bundle{
+		Version: ghostpriv.BundleVersion,
+		ChainID: chainID.Uint64(),
+		Reveals: []*ghostpriv.Reveal{r1, r2},
+	}
+	bundle.Proof = ghostprivtest.BundleProof(bundle.Inputs(chainID.Uint64(), genesis.Hash()).Binding)
+	benv, err := bundle.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	btx, err := types.NewGhostBundleTx(benv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transfer := signed(1, testUserAddress, big.NewInt(1000), nil, vars.TxGas+testAccountGas)
+	for i, err := range pool.Add([]*types.Transaction{transfer, btx}, true, true) {
+		if err != nil {
+			t.Fatalf("transaction %d refused by the pool: %v", i, err)
+		}
+	}
+
+	config := *testConfig
+	config.GasCeil = ghost.InternalNetGasLimit
+	w := newWorker(&config, gspec.Config, engine, backend, new(event.TypeMux), nil, false)
+	defer w.close()
+
+	parent := chain.CurrentBlock()
+	coinbase := common.Address{0xc0, 0x55}
+	res := w.getSealingBlock(&generateParams{
+		parentHash: parent.Hash(),
+		timestamp:  parent.Time + 1,
+		coinbase:   coinbase,
+		noUncle:    true,
+	})
+	if res.err != nil {
+		t.Fatalf("building the block with bundle: %v", res.err)
+	}
+	block := res.block
+	txs := block.Transactions()
+	if len(txs) != 2 || txs[0].Hash() != btx.Hash() || txs[1].Hash() != transfer.Hash() {
+		t.Fatalf("block carries %d transactions, want the bundle then the transfer", len(txs))
+	}
+	if want := types.GhostBundleGas(2) + vars.TxGas + testAccountGas; block.GasUsed() != want {
+		t.Fatalf("block gas used %d, want %d", block.GasUsed(), want)
+	}
+	if _, err := chain.InsertChain(types.Blocks{block}); err != nil {
+		t.Fatalf("built bundle block not imported: %v", err)
+	}
+	st, err := chain.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.GetBalance(rec1).Eq(out1) || !st.GetBalance(rec2).Eq(out2) {
+		t.Fatalf("bundle recipients credited %v and %v, want %v and %v", st.GetBalance(rec1), st.GetBalance(rec2), out1, out2)
+	}
+	if !ghosttree.IsSpent(st, ghosttree.Coin, r1.Marker) || !ghosttree.IsSpent(st, ghosttree.Coin, r2.Marker) {
+		t.Fatal("bundle markers were not spent")
+	}
+	receipts := chain.GetReceiptsByHash(block.Hash())
+	if len(receipts) != 2 || receipts[0].Type != types.GhostBundleTxType || receipts[0].Status != types.ReceiptStatusSuccessful || len(receipts[0].Logs) != 2 {
+		t.Fatalf("bundle receipt invalid: %+v", receipts[0])
+	}
+	ghostPool.Reset(parent, chain.CurrentBlock())
+	if ghostPool.Has(btx.Hash()) {
+		t.Fatal("the reveal pool still holds the mined bundle")
 	}
 }

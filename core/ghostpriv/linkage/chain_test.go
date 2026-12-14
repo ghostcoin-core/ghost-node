@@ -53,7 +53,7 @@ const (
 	// sealTimeout bounds the search for a nonce.
 	sealTimeout = 2 * time.Minute
 
-	commitGas = 60_000
+	commitGas = 60_000 + ghost.CommitExecutionGas
 
 	// payerSeed is the seed of the payer's account key.
 	payerSeed = 0x1c

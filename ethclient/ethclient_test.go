@@ -1354,7 +1354,7 @@ func TestCommitAndRevealOverRPCAreMined(t *testing.T) {
 		Nonce:     0,
 		GasTipCap: big.NewInt(2 * vars.GWei),
 		GasFeeCap: big.NewInt(100 * vars.GWei),
-		Gas:       60_000 + accountTxGas - vars.TxGas,
+		Gas:       60_000 + ghost.CommitExecutionGas + accountTxGas - vars.TxGas,
 		To:        &entry,
 		Value:     oneGhost,
 		Data:      data,
