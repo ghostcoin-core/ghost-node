@@ -98,11 +98,11 @@ payload, 1,311,306 bytes, is a fixed layout, not RLP (spec 10, section 4.1):
 | 106 | 20 | recipient |
 | 126 | 32 | out (amount word) |
 | 158 | 32 | fee (amount word) |
-| 190 | 1,310,720 | proof, then zeros |
-| 1,310,910 | 380 | note of the remainder |
-| 1,311,290 | 16 | remainder tag, the remainder's lookup tag |
+| 190 | 1,638,400 | proof, then zeros |
+| 1,638,590 | 380 | note of the remainder |
+| 1,638,970 | 16 | remainder tag, the remainder's lookup tag |
 
-The proof field is 1,310,720 bytes (1.25 MiB), chosen to hold every proof of
+The proof field is 1,638,400 bytes, chosen to hold every proof of
 the pinned prover without ever growing. The note is the 380-byte note of
 every commitment. The remainder tag (decision 0004) is never zero: a reveal
 whose tag is 16 zero bytes is refused at decoding with `ErrRevealTag`. The
@@ -111,10 +111,10 @@ its change coin by a private lookup.
 
 The version 1 reveal is still accepted beside version 2, exactly as before
 version 2: the same layout up to the note, then a 156-byte remainder note
-(`ghostpriv.RevealNoteSize`), a payload of 1,311,066 bytes and an envelope of
-1,311,067 (`types.GhostRevealV1PayloadSize`, `ghostpriv.EnvelopeSizeV1`).
+(`ghostpriv.RevealNoteSize`), a payload of 1,638,746 bytes and an envelope of
+1,638,747 (`types.GhostRevealV1PayloadSize`, `ghostpriv.EnvelopeSizeV1`).
 Each length takes only its own version. A version 1 reveal binds with its own
-digest (below), takes 21,090,372 gas (16 x 1,311,067 + 21,000 + 92,300,
+digest (below), takes 26,333,252 gas (16 x 1,638,747 + 21,000 + 92,300,
 `types.GhostRevealV1Gas`, `ghostpriv.GasPrivV1`) and pays the window fee for
 that gas; its receipt log carries the 156-byte note, which the history stores
 zero-padded on the right to 380 bytes. Removing version 1 is later work, once
@@ -123,9 +123,9 @@ the verifier of the version 2 proof is linked.
 A reveal has no sender, nonce or signature: `types.Sender` returns
 `types.ErrNoSender` for it under every signer, and no signer signs it. No
 ordinary account can authorise one. Every version 2 reveal takes exactly
-`G_PRIV = 21,371,912` gas (16 x 1,311,307 + 21,000 + 370,000,
+`G_PRIV = 26,614,792` gas (16 x 1,638,987 + 21,000 + 370,000,
 `types.GhostRevealGas`, `ghostpriv.GasPriv`) from the block gas pool, and a
-version 1 reveal its own 21,090,372; a block whose pool holds less is
+version 1 reveal its own 26,333,252; a block whose pool holds less is
 invalid. Each native type takes its own class's gas (spec 10, section 10):
 G_PRIV for `0x50`, G_POLICY for `0x53`, G_DATA for `0x51`. At the internal
 network's genesis gas limit of 30,000,000 a block holds one reveal of any
@@ -237,8 +237,8 @@ receipt is a typed receipt of type `0x53`. The payload, 1,311,450 bytes:
 | 254 | 32 | action tag |
 | 286 | 32 | action salt |
 | 318 | 32 | instruction |
-| 350 | 1,310,720 | proof, then zeros |
-| 1,311,070 | 380 | note of the remainder |
+| 350 | 1,638,400 | proof, then zeros |
+| 1,638,750 | 380 | note of the remainder |
 
 The binding is `K("ghost/policy-reveal-binding/v1", fields)` over 767 bytes:
 chain id (8), version `0x0001` (2), domain (32), statement `0x04`, statement
@@ -338,11 +338,11 @@ the typed transaction `0x55 || payload`, with hash
 | 0 | 2 | version, `0x0001` |
 | 2 | 8 | chain id |
 | 10 | 2 | count, 1 to 1,408 |
-| 12 | 1,310,720 | root proof, then zeros |
-| 1,310,732 | 586 * count | the bodies, in order |
+| 12 | 1,638,400 | root proof, then zeros |
+| 1,638,412 | 586 * count | the bodies, in order |
 
-The envelope is 1,310,733 + 586 * count bytes: 1,311,319 for one reveal and
-2,135,821 for 1,408 (`types.GhostBundlePayloadSize`). A body is a version 2
+The envelope is 1,638,413 + 586 * count bytes: 1,638,999 for one reveal and
+2,463,501 for 1,408 (`types.GhostBundlePayloadSize`). A body is a version 2
 reveal payload without its proof field: its first 190 bytes (version 2,
 chain id, marker, root, remainder, recipient, out and fee, at the offsets of
 the reveal) followed by its 380-byte note and its remainder tag; a zero tag
@@ -401,8 +401,8 @@ A bundle takes `count x G_PRIV` gas from the block gas pool
 skipped reveals included; a block whose pool holds less is invalid. At the
 consensus maximum block gas limit of 30,000,000
 ([account transactions](account-transactions.md#block-gas-limit-and-message-size))
-a block holds a bundle of one reveal, 21,371,912 gas; a bundle of two takes
-42,743,824 gas and fits no block. This is the rule of record: a bundle is
+a block holds a bundle of one reveal, 26,614,792 gas; a bundle of two takes
+53,229,584 gas and fits no block. This is the rule of record: a bundle is
 charged as the reveals it carries, so a block's gas still bounds the reveals
 it applies and the state it writes, whatever proof stands in for theirs.
 A cheaper gas for bundled reveals would change consensus and needs measured
@@ -504,7 +504,7 @@ functions in `ghost_proofs.h`, `ghost_verify_bundle_root` and
 `ghost_verify_public_root`, which the `ghostverifier` library carries
 (`core/ghostpriv/verifier_cgo_root.go`). Each takes the root's verifier key,
 124 bytes (`ghostpriv.RootKeySize`) whose first word names the root's path,
-the root inputs and the 1,310,720-byte root proof field. The node builds the
+the root inputs and the 1,638,400-byte root proof field. The node builds the
 root inputs itself: an 11-byte binding, the chain id (8, big endian), a
 protocol version (2) and a statement version (1), then the ordered items. A
 bundle's binding names the reveal version, 2, as both versions, and its items
