@@ -306,7 +306,7 @@ func TestGhostTreeRealNodePagesAndReorg(t *testing.T) {
 			Nonce:     nonce,
 			GasTipCap: new(big.Int).Mul(big.NewInt(2), gwei),
 			GasFeeCap: new(big.Int).Mul(big.NewInt(100), gwei),
-			Gas:       60_000 + accountTxGas - vars.TxGas,
+			Gas:       60_000 + ghost.CommitExecutionGas + accountTxGas - vars.TxGas,
 			To:        &to,
 			Value:     value,
 			Data:      data,

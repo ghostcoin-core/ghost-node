@@ -62,6 +62,11 @@ const (
 	// GhostBundleFixedSize is the length of a bundle's payload without its
 	// bodies; the payload is GhostBundleFixedSize + 586 * count bytes.
 	GhostBundleFixedSize = GhostBundleHeaderSize + GhostBundleProofSize
+
+	// GhostBundlePerRevealGas is the incremental gas charged for each
+	// additional reveal body in a bundle beyond the first: 16 gas per body
+	// byte plus 100,000 gas covering per-reveal state updates and logging.
+	GhostBundlePerRevealGas = 16*GhostBundleBodySize + 100_000
 )
 
 // ErrGhostBundleLength is returned for a bundle whose payload is not
@@ -76,13 +81,13 @@ func GhostBundlePayloadSize(count int) int {
 }
 
 // GhostBundleGas returns the gas a bundle of count reveals takes from the
-// block gas pool: count times G_PRIV, the sum of what the same reveals take
-// as lone reveals.
+// block gas pool: G_PRIV for the shared root proof and first reveal body plus
+// GhostBundlePerRevealGas for each additional reveal body.
 func GhostBundleGas(count int) uint64 {
 	if count <= 0 {
 		return 0
 	}
-	return uint64(count) * GhostRevealGas
+	return GhostRevealGas + uint64(count-1)*GhostBundlePerRevealGas
 }
 
 // GhostBundleTx is the payload of a bundle, kept as its exact bytes.

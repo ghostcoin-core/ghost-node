@@ -386,13 +386,15 @@ func (c txClass) gas() uint64 {
 
 // entry is one held transaction.
 type entry struct {
-	tx      *types.Transaction
-	class   txClass
-	key     markerKey     // the marker of a reveal
-	akey    actionKey     // the slot nonce of an action
-	markers []common.Hash // the coin markers of a bundle's reveals, read only
-	paid    *uint256.Int  // the fee field of a reveal, the debit of an action
-	peer    string        // the peer that first delivered it, empty for a local one
+	tx         *types.Transaction
+	class      txClass
+	key        markerKey      // the marker of a reveal
+	akey       actionKey      // the slot nonce of an action
+	markers    []common.Hash  // the coin markers of a bundle's reveals, read only
+	bundleFees []*uint256.Int // the fee field of each reveal body in a bundle, read only
+	liveFees   []*uint256.Int // fees of bundle reveals currently unspent and matching window fees
+	paid       *uint256.Int   // the fee field of a reveal, the debit of an action
+	peer       string         // the peer that first delivered it, empty for a local one
 }
 
 // gas is the gas of the held transaction: that of its class, or for a
@@ -607,7 +609,10 @@ func (p *Pool) Reset(oldHead, newHead *types.Header) {
 	}
 	p.mu.Unlock()
 
-	var failed []common.Hash
+	var (
+		failed   []common.Hash
+		liveByTx = make(map[common.Hash][]*uint256.Int)
+	)
 	for _, e := range held {
 		var err error
 		switch e.class {
@@ -615,10 +620,14 @@ func (p *Pool) Reset(oldHead, newHead *types.Header) {
 			err = p.actionRules(newHead, recheck.Copy(), e.tx)
 		case classBundle:
 			// The root verified once; only what the head decides is checked
-			// again: the markers and the gas against the head's limit.
-			err = bundleLive(recheck, e.markers)
+			// again: the markers, window fees, and the gas against the head's limit.
+			var live []*uint256.Int
+			live, err = bundleExecutableFees(recheck, fees.of(classCoin), e.markers, e.bundleFees)
 			if gas := e.tx.Gas(); err == nil && gas > newHead.GasLimit {
 				err = fmt.Errorf("%w: bundle takes %d gas, block gas limit %d", txpool.ErrGasLimit, gas, newHead.GasLimit)
+			}
+			if err == nil {
+				liveByTx[e.tx.Hash()] = live
 			}
 		default:
 			err = p.check(newHead, recheck.Copy(), e.tx, e.peer == "")
@@ -634,6 +643,11 @@ func (p *Pool) Reset(oldHead, newHead *types.Header) {
 	// failed on the head that is still the pool's.
 	if p.head.Hash() != newHead.Hash() {
 		return
+	}
+	for hash, live := range liveByTx {
+		if e, ok := p.all[hash]; ok {
+			e.liveFees = live
+		}
 	}
 	for _, hash := range failed {
 		p.remove(hash)
@@ -1014,16 +1028,26 @@ func (p *Pool) addBundle(tx *types.Transaction, peer string) error {
 	p.mu.Unlock()
 
 	markers := bundleMarkers(b)
+	bundleFees := make([]*uint256.Int, len(b.Reveals))
+	for i, r := range b.Reveals {
+		if r.Fee != nil {
+			bundleFees[i] = new(uint256.Int).Set(r.Fee)
+		}
+	}
+	var liveFees []*uint256.Int
 	in := b.Inputs(b.ChainID, p.chain.Genesis().Hash())
 	verified := false
 	slot = p.takeSlot(slot)
 	err = p.checkUntilSettled(head, st, err, func(h *types.Header, st *state.StateDB) error {
-		if err := bundleLive(st, markers); err != nil {
+		coinFees := p.windowFees(h).of(classCoin)
+		live, err := bundleExecutableFees(st, coinFees, markers, bundleFees)
+		if err != nil {
 			return err
 		}
 		if gas := tx.Gas(); gas > h.GasLimit {
 			return fmt.Errorf("%w: bundle takes %d gas, block gas limit %d", txpool.ErrGasLimit, gas, h.GasLimit)
 		}
+		liveFees = live
 		if verified {
 			return nil
 		}
@@ -1052,7 +1076,7 @@ func (p *Pool) addBundle(tx *types.Transaction, peer string) error {
 	if !ok {
 		peer = ""
 	}
-	p.insert(&entry{tx: tx, class: classBundle, markers: markers, peer: peer})
+	p.insert(&entry{tx: tx, class: classBundle, markers: markers, bundleFees: bundleFees, liveFees: liveFees, peer: peer})
 	p.bundles++
 	p.mu.Unlock()
 
@@ -1150,6 +1174,42 @@ func bundleLive(st *state.StateDB, markers []common.Hash) error {
 		}
 	}
 	return fmt.Errorf("%w: %d reveals", ErrBundleSpent, len(markers))
+}
+
+// bundleExecutableFees returns the fees of distinct unspent bundle reveals
+// that pay a valid window fee in coinFees, mirroring sequential execution's
+// skip and marker-spending order. If every marker is spent it returns
+// ErrBundleSpent; if unspent markers exist but none pay a valid window fee it
+// returns ErrBundleAllSkipped.
+func bundleExecutableFees(st *state.StateDB, coinFees classFees, markers []common.Hash, bundleFees []*uint256.Int) ([]*uint256.Int, error) {
+	if err := bundleLive(st, markers); err != nil {
+		return nil, err
+	}
+	seen := make(map[common.Hash]struct{}, len(markers))
+	live := make([]*uint256.Int, 0, len(markers))
+	for i, m := range markers {
+		if ghosttree.IsSpent(st, ghosttree.Coin, m) {
+			continue
+		}
+		if _, dup := seen[m]; dup {
+			continue
+		}
+		var paid *uint256.Int
+		if i < len(bundleFees) {
+			paid = bundleFees[i]
+		}
+		if coinFees.cur != nil && coinFees.match(paid) == nil {
+			continue
+		}
+		seen[m] = struct{}{}
+		if paid != nil {
+			live = append(live, paid)
+		}
+	}
+	if len(live) == 0 {
+		return nil, fmt.Errorf("%w: no unspent bundle reveal pays the window fee", ghostpriv.ErrBundleAllSkipped)
+	}
+	return live, nil
 }
 
 // takeSlot returns the check slot of a transaction: slot when admission
@@ -1723,7 +1783,26 @@ func (p *Pool) PendingReveals() []*types.Transaction {
 // for its class's gas, for an action its debit less G_ACTION times the base
 // fee; zero when it cannot be priced. The caller holds the lock.
 func (p *Pool) tip(e *entry, baseFee *big.Int) *big.Int {
-	if baseFee == nil || e.paid == nil {
+	if baseFee == nil {
+		return new(big.Int)
+	}
+	if e.class == classBundle {
+		total := new(big.Int)
+		coinFees := p.fees.of(classCoin)
+		for _, paid := range e.liveFees {
+			fee := coinFees.match(paid)
+			if fee == nil {
+				continue
+			}
+			split, err := fee.CoverGas(baseFee, classCoin.gas())
+			if err != nil {
+				continue
+			}
+			total.Add(total, split.Tip.ToBig())
+		}
+		return total
+	}
+	if e.paid == nil {
 		return new(big.Int)
 	}
 	if e.class == classAction {

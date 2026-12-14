@@ -144,7 +144,7 @@ func commitTx(t *testing.T, key *mldsa44.PrivateKey, signer types.Signer, nonce 
 		t.Fatal(err)
 	}
 	to := ghost.CommitEntryAddress
-	return signAccountTransfer(signer, key, nonce, &to, value, big.NewInt(1_000_000_000), big.NewInt(100_000_000_000), 60_000+accountTxExtraGas, data)
+	return signAccountTransfer(signer, key, nonce, &to, value, big.NewInt(1_000_000_000), big.NewInt(100_000_000_000), 60_000+ghost.CommitExecutionGas+accountTxExtraGas, data)
 }
 
 // windowFee is the fee of a reveal in the block at height number: from the

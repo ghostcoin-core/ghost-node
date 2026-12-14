@@ -31,6 +31,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/params/ghost"
 	"github.com/ethereum/go-ethereum/params/types/genesisT"
 )
 
@@ -66,7 +67,7 @@ func testGenesis() *genesisT.Genesis {
 	return &genesisT.Genesis{
 		Config:     testConfig(),
 		Timestamp:  testGenesisAt,
-		GasLimit:   8_000_000,
+		GasLimit:   ghost.InternalNetGasLimit,
 		Difficulty: new(big.Int).Set(testDifficulty),
 		Alloc:      genesisT.GenesisAlloc{},
 	}

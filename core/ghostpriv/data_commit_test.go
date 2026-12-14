@@ -72,7 +72,7 @@ func (f *fixture) dataCommitTx(key *mldsa44.PrivateKey, nonce uint64, d dataFile
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return f.callTx(key, nonce, ghost.DataCommitEntryAddress, value, data, 60_000)
+	return f.callTx(key, nonce, ghost.DataCommitEntryAddress, value, data, 60_000+ghost.CommitExecutionGas)
 }
 
 // dataCommitLog is the receipt log a data commit writes, without the salt
@@ -139,7 +139,7 @@ func TestDataCommitAppendsToDataTree(t *testing.T) {
 			Nonce:     0,
 			GasTipCap: new(big.Int).Mul(gwei, big.NewInt(100)),
 			GasFeeCap: new(big.Int).Mul(gwei, big.NewInt(100)),
-			Gas:       60_000 + accountExtraGas,
+			Gas:       60_000 + ghost.CommitExecutionGas + accountExtraGas,
 			To:        &ghost.DataCommitEntryAddress,
 			Value:     reserve(),
 			Data:      data,
@@ -276,7 +276,7 @@ func TestSaltedDataCommitCarriesSaltToHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	saltedTx := f.callTx(keyB, 0, ghost.DataCommitEntryAddress, reserve(), saltedData, 60_000)
+	saltedTx := f.callTx(keyB, 0, ghost.DataCommitEntryAddress, reserve(), saltedData, 60_000+ghost.CommitExecutionGas)
 	blocks, _ := f.generate(1, func(i int, b *core.BlockGen) {
 		b.AddTx(f.dataCommitTx(keyA, 0, plain, reserve()))
 		b.AddTx(saltedTx)
@@ -286,7 +286,7 @@ func TestSaltedDataCommitCarriesSaltToHistory(t *testing.T) {
 	// With a value other than the reserve the salted data commit is refused
 	// like any other.
 	env, st := nextEnv(t, chain, chain.CurrentBlock(), common.Address{0xcb})
-	valued := f.callTx(keyB, 0, ghost.DataCommitEntryAddress, big.NewInt(1), saltedData, 60_000)
+	valued := f.callTx(keyB, 0, ghost.DataCommitEntryAddress, big.NewInt(1), saltedData, 60_000+ghost.CommitExecutionGas)
 	if _, err := applyTx(chain, st.Copy(), env.Header, valued); !errors.Is(err, ghostpriv.ErrDataCommitValue) {
 		t.Fatalf("salted data commit with a value: %v, want %v", err, ghostpriv.ErrDataCommitValue)
 	}
@@ -373,23 +373,23 @@ func TestDataCommitRejectsValueAndWrongLength(t *testing.T) {
 		tx   *types.Transaction
 		want error
 	}{
-		{"zero", f.callTx(keyA, 0, to, zero, goodData, 60_000), ghostpriv.ErrDataCommitValue},
-		{"one wei", f.callTx(keyA, 0, to, big.NewInt(1), goodData, 60_000), ghostpriv.ErrDataCommitValue},
-		{"one GHOST", f.callTx(keyA, 0, to, oneGhost, goodData, 60_000), ghostpriv.ErrDataCommitValue},
-		{"V_MAX", f.callTx(keyA, 0, to, ghostpriv.VMax.ToBig(), goodData, 60_000), ghostpriv.ErrDataCommitValue},
-		{"empty data", f.callTx(keyA, 0, to, zero, nil, 60_000), ghostpriv.ErrCommitData},
-		{"one byte", f.callTx(keyA, 0, to, zero, goodData[:1], 60_000), ghostpriv.ErrCommitData},
-		{"34 bytes, no note", f.callTx(keyA, 0, to, zero, goodData[:34], 60_000), ghostpriv.ErrCommitData},
-		{"429 bytes", f.callTx(keyA, 0, to, zero, goodData[:429], 60_000), ghostpriv.ErrCommitData},
-		{"431 bytes, a storage location", f.callTx(keyA, 0, to, zero, append(append([]byte{}, goodData...), 1), 60_000), ghostpriv.ErrCommitData},
-		{"462 bytes, a fingerprint", f.callTx(keyA, 0, to, zero, append(append([]byte{}, goodData...), make([]byte, 32)...), 60_000), ghostpriv.ErrCommitData},
-		{"version 0", f.callTx(keyA, 0, to, zero, withData(func(d []byte) []byte { d[1] = 0; return d }), 60_000), ghostpriv.ErrCommitData},
-		{"414 bytes of version 1", f.callTx(keyA, 0, to, zero, versionOneCommitData(good.f, good.note), 60_000), ghostpriv.ErrCommitData},
-		{"430 bytes of version 1", f.callTx(keyA, 0, to, zero, withData(func(d []byte) []byte { d[1] = 1; return d }), 60_000), ghostpriv.ErrCommitData},
-		{"430 bytes of version 2", f.callTx(keyA, 0, to, zero, withData(func(d []byte) []byte { d[1] = 2; return d }), 60_000), ghostpriv.ErrCommitData},
-		{"206 bytes of version 2, a 156-byte note", f.callTx(keyA, 0, to, zero, versionTwoCommitData(good.f, make([]byte, ghostpriv.SaltSize), good.note[:156]), 60_000), ghostpriv.ErrCommitData},
-		{"zero F", f.callTx(keyA, 0, to, zero, zeroF, 60_000), ghostpriv.ErrCommitZeroF},
-		{"zero F, with a value", f.callTx(keyA, 0, to, oneGhost, zeroF, 60_000), ghostpriv.ErrCommitZeroF},
+		{"zero", f.callTx(keyA, 0, to, zero, goodData, 60_000+ghost.CommitExecutionGas), ghostpriv.ErrDataCommitValue},
+		{"one wei", f.callTx(keyA, 0, to, big.NewInt(1), goodData, 60_000+ghost.CommitExecutionGas), ghostpriv.ErrDataCommitValue},
+		{"one GHOST", f.callTx(keyA, 0, to, oneGhost, goodData, 60_000+ghost.CommitExecutionGas), ghostpriv.ErrDataCommitValue},
+		{"V_MAX", f.callTx(keyA, 0, to, ghostpriv.VMax.ToBig(), goodData, 60_000+ghost.CommitExecutionGas), ghostpriv.ErrDataCommitValue},
+		{"empty data", f.callTx(keyA, 0, to, zero, nil, 60_000+ghost.CommitExecutionGas), ghostpriv.ErrCommitData},
+		{"one byte", f.callTx(keyA, 0, to, zero, goodData[:1], 60_000+ghost.CommitExecutionGas), ghostpriv.ErrCommitData},
+		{"34 bytes, no note", f.callTx(keyA, 0, to, zero, goodData[:34], 60_000+ghost.CommitExecutionGas), ghostpriv.ErrCommitData},
+		{"429 bytes", f.callTx(keyA, 0, to, zero, goodData[:429], 60_000+ghost.CommitExecutionGas), ghostpriv.ErrCommitData},
+		{"431 bytes, a storage location", f.callTx(keyA, 0, to, zero, append(append([]byte{}, goodData...), 1), 60_000+ghost.CommitExecutionGas), ghostpriv.ErrCommitData},
+		{"462 bytes, a fingerprint", f.callTx(keyA, 0, to, zero, append(append([]byte{}, goodData...), make([]byte, 32)...), 60_000+ghost.CommitExecutionGas), ghostpriv.ErrCommitData},
+		{"version 0", f.callTx(keyA, 0, to, zero, withData(func(d []byte) []byte { d[1] = 0; return d }), 60_000+ghost.CommitExecutionGas), ghostpriv.ErrCommitData},
+		{"414 bytes of version 1", f.callTx(keyA, 0, to, zero, versionOneCommitData(good.f, good.note), 60_000+ghost.CommitExecutionGas), ghostpriv.ErrCommitData},
+		{"430 bytes of version 1", f.callTx(keyA, 0, to, zero, withData(func(d []byte) []byte { d[1] = 1; return d }), 60_000+ghost.CommitExecutionGas), ghostpriv.ErrCommitData},
+		{"430 bytes of version 2", f.callTx(keyA, 0, to, zero, withData(func(d []byte) []byte { d[1] = 2; return d }), 60_000+ghost.CommitExecutionGas), ghostpriv.ErrCommitData},
+		{"206 bytes of version 2, a 156-byte note", f.callTx(keyA, 0, to, zero, versionTwoCommitData(good.f, make([]byte, ghostpriv.SaltSize), good.note[:156]), 60_000+ghost.CommitExecutionGas), ghostpriv.ErrCommitData},
+		{"zero F", f.callTx(keyA, 0, to, zero, zeroF, 60_000+ghost.CommitExecutionGas), ghostpriv.ErrCommitZeroF},
+		{"zero F, with a value", f.callTx(keyA, 0, to, oneGhost, zeroF, 60_000+ghost.CommitExecutionGas), ghostpriv.ErrCommitZeroF},
 		{"intrinsic gas", f.callTx(keyA, 0, to, zero, goodData, 21_000), core.ErrIntrinsicGas},
 	}
 	for _, tt := range tests {
@@ -416,7 +416,7 @@ func TestDataCommitRejectsValueAndWrongLength(t *testing.T) {
 	// A block carrying a data commit with a value is invalid, and the head
 	// stays.
 	bad, _ := f.generate(1, func(i int, b *core.BlockGen) {
-		b.AddUncheckedTx(f.callTx(keyA, 0, to, big.NewInt(1), goodData, 60_000))
+		b.AddUncheckedTx(f.callTx(keyA, 0, to, big.NewInt(1), goodData, 60_000+ghost.CommitExecutionGas))
 	})
 	if _, err := chain.InsertChain(bad); !errors.Is(err, ghostpriv.ErrDataCommitValue) {
 		t.Fatalf("block with a valued data commit: %v, want %v", err, ghostpriv.ErrDataCommitValue)
@@ -435,7 +435,7 @@ func TestDataCommitRejectsValueAndWrongLength(t *testing.T) {
 	if n := dataLeafCount(cp); n != 1 {
 		t.Fatalf("data commit appended %d leaves", n)
 	}
-	if _, err := applyTx(chain, st.Copy(), env.Header, f.callTx(keyA, 0, ghost.CommitEntryAddress, zero, goodData, 60_000)); !errors.Is(err, ghostpriv.ErrCommitAmount) {
+	if _, err := applyTx(chain, st.Copy(), env.Header, f.callTx(keyA, 0, ghost.CommitEntryAddress, zero, goodData, 60_000+ghost.CommitExecutionGas)); !errors.Is(err, ghostpriv.ErrCommitAmount) {
 		t.Fatalf("zero-value coin commit: %v, want %v", err, ghostpriv.ErrCommitAmount)
 	}
 

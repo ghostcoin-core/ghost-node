@@ -42,6 +42,12 @@ var (
 	DataCommitEntryAddress = common.HexToAddress("0x67686f7374000000000000000000000000000007")
 )
 
+// CommitExecutionGas is the fixed execution gas surcharge charged on top of
+// calldata and account-signature intrinsic gas for top-level coin and data
+// commits (CommitEntryAddress and DataCommitEntryAddress), covering the MPT
+// tree-append storage writes, lookup-index insertions, and receipt logging.
+const CommitExecutionGas uint64 = 200_000
+
 // IsCommitEntry reports whether addr is the coin or the data commit entry
 // address, which no call from inside the EVM may reach.
 func IsCommitEntry(addr common.Address) bool {

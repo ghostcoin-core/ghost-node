@@ -90,3 +90,38 @@ func WriteGhostTreePageRoot(db ethdb.KeyValueWriter, kind uint8, treeIndex uint6
 func DeleteGhostTreePageRoot(db ethdb.KeyValueWriter, kind uint8, treeIndex uint64, page uint32) error {
 	return db.Delete(ghostTreePageRootKey(kind, treeIndex, page))
 }
+
+// DeleteGhostTreeLeaves removes every stored leaf record of every tree by
+// iterating ghostTreeLeafPrefix, writing to batch and calling flush after each
+// deletion. Because it scans the prefix directly, a reset interrupted mid-way
+// leaves no orphaned keys unreachable by contiguous prefix search.
+func DeleteGhostTreeLeaves(db ethdb.Iteratee, batch ethdb.KeyValueWriter, flush func() error) error {
+	it := db.NewIterator(ghostTreeLeafPrefix, nil)
+	defer it.Release()
+	for it.Next() {
+		if err := batch.Delete(it.Key()); err != nil {
+			return err
+		}
+		if err := flush(); err != nil {
+			return err
+		}
+	}
+	return it.Error()
+}
+
+// DeleteGhostTreePageRoots removes every stored page root of every tree by
+// iterating ghostTreePageRootPrefix, writing to batch and calling flush after
+// each deletion.
+func DeleteGhostTreePageRoots(db ethdb.Iteratee, batch ethdb.KeyValueWriter, flush func() error) error {
+	it := db.NewIterator(ghostTreePageRootPrefix, nil)
+	defer it.Release()
+	for it.Next() {
+		if err := batch.Delete(it.Key()); err != nil {
+			return err
+		}
+		if err := flush(); err != nil {
+			return err
+		}
+	}
+	return it.Error()
+}

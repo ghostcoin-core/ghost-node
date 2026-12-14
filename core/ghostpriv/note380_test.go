@@ -132,11 +132,11 @@ func TestNote380Commit(t *testing.T) {
 		{"coin commit", ghost.CommitEntryAddress, oneGhost},
 		{"data commit", ghost.DataCommitEntryAddress, ghostpriv.DataReserve.ToBig()},
 	} {
-		r, err := applyTx(chain, st.Copy(), env.Header, f.callTx(keyA, 0, to.addr, to.value, data, 60_000))
+		r, err := applyTx(chain, st.Copy(), env.Header, f.callTx(keyA, 0, to.addr, to.value, data, 60_000+ghost.CommitExecutionGas))
 		if err != nil || r.Status != types.ReceiptStatusSuccessful || len(r.Logs) != 1 {
 			t.Fatalf("%s of 430 bytes: %v", to.name, err)
 		}
-		if _, err := applyTx(chain, st.Copy(), env.Header, f.callTx(keyA, 0, to.addr, to.value, wrong[0].data, 60_000)); !errors.Is(err, ghostpriv.ErrCommitData) {
+		if _, err := applyTx(chain, st.Copy(), env.Header, f.callTx(keyA, 0, to.addr, to.value, wrong[0].data, 60_000+ghost.CommitExecutionGas)); !errors.Is(err, ghostpriv.ErrCommitData) {
 			t.Errorf("%s of 206 bytes of version 2: %v, want %v", to.name, err, ghostpriv.ErrCommitData)
 		}
 	}

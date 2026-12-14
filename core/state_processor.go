@@ -298,6 +298,12 @@ func applyGhostReveal(config ctypes.ChainConfigurator, gp *GasPool, statedb *sta
 // makes the block invalid. The receipt is one receipt of type 0x55, status
 // successful, with the bundle's whole gas and the logs of the applied
 // reveals in order.
+// ApplyGhostBundle applies a private bundle (type 0x55) in the block of
+// header, for both block processing and block building in the miner.
+func ApplyGhostBundle(config ctypes.ChainConfigurator, gp *GasPool, statedb *state.StateDB, header *types.Header, chain ghostpriv.ChainReader, genesis common.Hash, blockHash common.Hash, tx *types.Transaction, usedGas *uint64) (*types.Receipt, error) {
+	return applyGhostBundle(config, gp, statedb, header, chain, genesis, blockHash, tx, usedGas)
+}
+
 func applyGhostBundle(config ctypes.ChainConfigurator, gp *GasPool, statedb *state.StateDB, header *types.Header, chain ghostpriv.ChainReader, genesis common.Hash, blockHash common.Hash, tx *types.Transaction, usedGas *uint64) (*types.Receipt, error) {
 	if tx.Type() != types.GhostBundleTxType {
 		return nil, fmt.Errorf("%w: type %#x is not a bundle", types.ErrTxTypeNotSupported, tx.Type())

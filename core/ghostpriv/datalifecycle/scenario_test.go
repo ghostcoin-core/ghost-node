@@ -31,7 +31,7 @@ import (
 	"github.com/holiman/uint256"
 )
 
-const dataCommitGas = 60_000
+const dataCommitGas = 60_000 + ghost.CommitExecutionGas
 
 var gwei = big.NewInt(1_000_000_000)
 

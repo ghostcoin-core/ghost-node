@@ -87,7 +87,7 @@ func TestGhostBundleTxRoundTrip(t *testing.T) {
 	if tx.Size() != uint64(len(env)) {
 		t.Fatalf("size %d, want %d", tx.Size(), len(env))
 	}
-	if tx.Gas() != 3*GhostRevealGas || tx.To() != nil || tx.Nonce() != 0 || tx.Value().Sign() != 0 || tx.GasPrice().Sign() != 0 || tx.Data() != nil {
+	if tx.Gas() != GhostBundleGas(3) || tx.To() != nil || tx.Nonce() != 0 || tx.Value().Sign() != 0 || tx.GasPrice().Sign() != 0 || tx.Data() != nil {
 		t.Fatalf("unexpected fields: gas %d to %v nonce %d value %v", tx.Gas(), tx.To(), tx.Nonce(), tx.Value())
 	}
 	if tx.ChainId().Uint64() != 0x0102030405060708 {
@@ -185,7 +185,7 @@ func TestGhostBundleTxRoundTrip(t *testing.T) {
 	r := &Receipt{
 		Type:              GhostBundleTxType,
 		Status:            ReceiptStatusSuccessful,
-		CumulativeGasUsed: 3 * GhostRevealGas,
+		CumulativeGasUsed: GhostBundleGas(3),
 		Logs:              logs,
 	}
 	r.Bloom = CreateBloom(Receipts{r})
@@ -200,7 +200,7 @@ func TestGhostBundleTxRoundTrip(t *testing.T) {
 	if err := rdec.UnmarshalBinary(rbin); err != nil {
 		t.Fatal(err)
 	}
-	if rdec.Type != GhostBundleTxType || rdec.Status != ReceiptStatusSuccessful || rdec.CumulativeGasUsed != 3*GhostRevealGas || len(rdec.Logs) != 2 {
+	if rdec.Type != GhostBundleTxType || rdec.Status != ReceiptStatusSuccessful || rdec.CumulativeGasUsed != GhostBundleGas(3) || len(rdec.Logs) != 2 {
 		t.Fatalf("receipt round trip: %+v", rdec)
 	}
 	renc, err := rlp.EncodeToBytes(r)
@@ -216,11 +216,11 @@ func TestGhostBundleTxRoundTrip(t *testing.T) {
 	if !bytes.Equal(buf.Bytes(), rbin) {
 		t.Fatal("receipt trie encoding differs from the binary encoding")
 	}
-	rs := Receipts{{Type: GhostBundleTxType, Status: ReceiptStatusSuccessful, CumulativeGasUsed: 3 * GhostRevealGas}}
+	rs := Receipts{{Type: GhostBundleTxType, Status: ReceiptStatusSuccessful, CumulativeGasUsed: GhostBundleGas(3)}}
 	if err := rs.DeriveFields(params.TestChainConfig, common.Hash{9}, 4, 0, big.NewInt(7), nil, Transactions{tx}); err != nil {
 		t.Fatal(err)
 	}
-	if rs[0].ContractAddress != (common.Address{}) || rs[0].GasUsed != 3*GhostRevealGas || rs[0].TxHash != tx.Hash() || rs[0].EffectiveGasPrice.Sign() != 0 {
+	if rs[0].ContractAddress != (common.Address{}) || rs[0].GasUsed != GhostBundleGas(3) || rs[0].TxHash != tx.Hash() || rs[0].EffectiveGasPrice.Sign() != 0 {
 		t.Fatalf("derived fields: %+v", rs[0])
 	}
 }
@@ -238,7 +238,7 @@ func TestGhostBundleTxLengthChecks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("count %d refused: %v", n, err)
 		}
-		if tx.Gas() != uint64(n)*GhostRevealGas {
+		if tx.Gas() != GhostBundleGas(n) {
 			t.Fatalf("count %d: gas %d", n, tx.Gas())
 		}
 	}
@@ -300,11 +300,11 @@ func TestGhostBundleTxLengthChecks(t *testing.T) {
 	}
 }
 
-// TestGhostBundleTxGasIsSumOfRevealGas checks that a bundle takes exactly
-// count times G_PRIV, 26,614,792, the sum of what the same reveals take as
-// lone reveals, for every count from 1 to 1,408, so it is never cheaper to
-// include than the reveals it carries.
-func TestGhostBundleTxGasIsSumOfRevealGas(t *testing.T) {
+// TestGhostBundleTxGasAmortizesProofAndFitsMultiReveal checks that a bundle
+// charges G_PRIV for the single root STARK verification plus a per-reveal gas
+// surcharge for each additional bundled reveal body so multi-reveal bundles
+// fit within the 30,000,000 block gas limit while bounding total work.
+func TestGhostBundleTxGasAmortizesProofAndFitsMultiReveal(t *testing.T) {
 	if GhostRevealGas != 26_614_792 {
 		t.Fatalf("G_PRIV %d", GhostRevealGas)
 	}
@@ -312,12 +312,20 @@ func TestGhostBundleTxGasIsSumOfRevealGas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var sum uint64
 	for n := 1; n <= GhostBundleMaxReveals; n++ {
-		sum += lone.Gas()
-		if got := GhostBundleGas(n); got != sum || got != uint64(n)*26_614_792 {
-			t.Fatalf("count %d: gas %d, want the sum of lone reveals %d", n, got, sum)
+		want := GhostRevealGas + uint64(n-1)*GhostBundlePerRevealGas
+		if got := GhostBundleGas(n); got != want {
+			t.Fatalf("count %d: gas %d, want %d", n, got, want)
 		}
+	}
+	if GhostBundleGas(1) != lone.Gas() {
+		t.Fatalf("count 1 gas %d, want lone reveal gas %d", GhostBundleGas(1), lone.Gas())
+	}
+	if GhostBundleGas(2) > 30_000_000 || GhostBundleGas(31) > 30_000_000 {
+		t.Fatalf("multi-reveal bundle should fit in 30M gas: count 2 = %d, count 31 = %d", GhostBundleGas(2), GhostBundleGas(31))
+	}
+	if GhostBundleGas(32) <= 30_000_000 {
+		t.Fatalf("32-reveal bundle should exceed 30M gas, got %d", GhostBundleGas(32))
 	}
 	if GhostBundleGas(0) != 0 || GhostBundleGas(-1) != 0 {
 		t.Fatal("a bundle of no reveals takes gas")
@@ -328,12 +336,8 @@ func TestGhostBundleTxGasIsSumOfRevealGas(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tx.Gas() != uint64(n)*lone.Gas() {
-			t.Fatalf("count %d: transaction gas %d, want %d", n, tx.Gas(), uint64(n)*lone.Gas())
+		if tx.Gas() != GhostBundleGas(n) {
+			t.Fatalf("count %d: transaction gas %d, want %d", n, tx.Gas(), GhostBundleGas(n))
 		}
-	}
-	// The largest bundle's gas: 1,408 * 26,614,792.
-	if GhostBundleGas(GhostBundleMaxReveals) != 37_473_627_136 {
-		t.Fatalf("largest bundle's gas %d", GhostBundleGas(GhostBundleMaxReveals))
 	}
 }

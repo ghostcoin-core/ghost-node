@@ -230,24 +230,11 @@ func ReadNoteBucketPage(h *History, kind Kind, treeIndex uint64, bits uint32, pr
 	return out, nil
 }
 
-// tagged checks that the history holds the anchor at number and keeps the
-// tag index: the anchor is applied, and a history with a head has the
-// marker of the index.
+// tagged checks that the history covers the canonical anchor at number and
+// keeps the tag index: its head is canonical and at or above the anchor,
+// the anchor is applied, and the tag-index marker is present.
 func (h *History) tagged(anchor common.Hash, number uint64) error {
-	enc, err := rawdb.ReadGhostTreeBlock(h.db, anchor)
-	if err != nil {
-		return err
-	}
-	if enc == nil {
-		return fmt.Errorf("%w: anchor %x not applied", ErrHistoryNotReady, anchor)
-	}
-	if applied, _, err := decodeBlock(enc); err != nil {
-		return err
-	} else if applied != number {
-		return fmt.Errorf("%w: anchor %x applied at %d", ErrCorruptHistory, anchor, applied)
-	}
-	_, _, ok, err := h.readHead()
-	if err != nil || !ok {
+	if err := h.covers(anchor, number); err != nil {
 		return err
 	}
 	if tagged, err := rawdb.ReadGhostTreeTagged(h.db); err != nil {

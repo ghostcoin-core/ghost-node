@@ -1973,7 +1973,7 @@ func TestSendRawRevealTransaction(t *testing.T) {
 			Nonce:     0,
 			GasTipCap: big.NewInt(vars.InitialBaseFee),
 			GasFeeCap: big.NewInt(100 * vars.InitialBaseFee),
-			Gas:       60_000 + accountSigGas,
+			Gas:       60_000 + ghost.CommitExecutionGas + accountSigGas,
 			To:        &to,
 			Value:     oneGhost,
 			Data:      data,

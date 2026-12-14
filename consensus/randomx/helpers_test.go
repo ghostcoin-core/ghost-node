@@ -25,6 +25,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/ghostrules"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/params/ghost"
 	"github.com/ethereum/go-ethereum/params/types/ctypes"
 	"github.com/ethereum/go-ethereum/params/types/goethereum"
 	"github.com/holiman/uint256"
@@ -143,7 +144,7 @@ func fullHeader() *types.Header {
 		Bloom:            types.Bloom{7},
 		Difficulty:       big.NewInt(16),
 		Number:           big.NewInt(100),
-		GasLimit:         8_000_000,
+		GasLimit:         ghost.InternalNetGasLimit,
 		GasUsed:          21_000,
 		Time:             testGenesisAt + 1000,
 		Extra:            []byte("extra"),

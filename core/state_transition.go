@@ -284,7 +284,8 @@ func TransactionToMessage(tx *types.Transaction, s types.Signer, baseFee *big.In
 	return msg, err
 }
 
-// intrinsicGas is IntrinsicGas of the message plus its ExtraIntrinsicGas.
+// intrinsicGas is IntrinsicGas of the message plus its ExtraIntrinsicGas and,
+// for top-level commits, ghost.CommitExecutionGas.
 func (msg *Message) intrinsicGas(isContractCreation bool, isEIP2, isEIP2028 bool, isEIP3860 bool) (uint64, error) {
 	gas, err := IntrinsicGas(msg.Data, msg.AccessList, isContractCreation, isEIP2, isEIP2028, isEIP3860)
 	if err != nil {
@@ -293,7 +294,14 @@ func (msg *Message) intrinsicGas(isContractCreation bool, isEIP2, isEIP2028 bool
 	if gas > math.MaxUint64-msg.ExtraIntrinsicGas {
 		return 0, ErrGasUintOverflow
 	}
-	return gas + msg.ExtraIntrinsicGas, nil
+	gas += msg.ExtraIntrinsicGas
+	if msg.To != nil && ghost.IsCommitEntry(*msg.To) {
+		if gas > math.MaxUint64-ghost.CommitExecutionGas {
+			return 0, ErrGasUintOverflow
+		}
+		gas += ghost.CommitExecutionGas
+	}
+	return gas, nil
 }
 
 // ApplyMessage computes the new state by applying the given message

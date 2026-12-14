@@ -730,8 +730,8 @@ func (w *worker) mainLoop() {
 					reveals []*types.Transaction
 				)
 				for _, tx := range ev.Txs {
-					// A reveal has no account to group it by.
-					if tx.IsGhostReveal() {
+					// A reveal or bundle has no account to group it by.
+					if tx.IsGhostReveal() || tx.Type() == types.GhostBundleTxType {
 						reveals = append(reveals, tx)
 						continue
 					}
@@ -995,6 +995,8 @@ func (w *worker) commitTransaction(env *environment, tx *types.Transaction) ([]*
 	switch {
 	case tx.Type() == types.GhostPolicyActionTxType:
 		receipt, err = w.applyPolicyAction(env, tx)
+	case tx.Type() == types.GhostBundleTxType:
+		receipt, err = w.applyBundle(env, tx)
 	case tx.IsGhostReveal():
 		receipt, err = w.applyReveal(env, tx)
 	default:
@@ -1057,6 +1059,23 @@ func (w *worker) applyPolicyAction(env *environment, tx *types.Transaction) (*ty
 		gp   = env.gasPool.Gas()
 	)
 	receipt, err := core.ApplyPolicyAction(w.chainConfig, w.chain, env.gasPool, env.state, env.header, w.chain.Genesis().Hash(), common.Hash{}, tx, &env.header.GasUsed, *w.chain.GetVMConfig())
+	if err != nil {
+		env.state.RevertToSnapshot(snap)
+		env.gasPool.SetGas(gp)
+		return nil, err
+	}
+	return receipt, nil
+}
+
+// applyBundle runs a private bundle (type 0x55) as block processing does,
+// through core.ApplyGhostBundle. If anything fails, state and gas pool are
+// reverted.
+func (w *worker) applyBundle(env *environment, tx *types.Transaction) (*types.Receipt, error) {
+	var (
+		snap = env.state.Snapshot()
+		gp   = env.gasPool.Gas()
+	)
+	receipt, err := core.ApplyGhostBundle(w.chainConfig, env.gasPool, env.state, env.header, w.chain, w.chain.Genesis().Hash(), common.Hash{}, tx, &env.header.GasUsed)
 	if err != nil {
 		env.state.RevertToSnapshot(snap)
 		env.gasPool.SetGas(gp)
@@ -1151,7 +1170,7 @@ func (w *worker) commitReveals(env *environment, reveals []*types.Transaction, i
 			log.Trace("Not enough gas left for a reveal", "left", env.gasPool.Gas(), "needed", types.GhostPolicyActionGas)
 			break
 		}
-		if !tx.IsGhostReveal() {
+		if !tx.IsGhostReveal() && tx.Type() != types.GhostBundleTxType {
 			continue
 		}
 		if env.gasPool.Gas() < tx.Gas() {
@@ -1342,6 +1361,9 @@ func (w *worker) prepareWork(genParams *generateParams) (*environment, error) {
 		gasCeil = DefaultConfig.GasCeil
 	}
 	gasCeil = min(gasCeil, ghost.MaxBlockGasLimit)
+	if parent.GasLimit >= ghost.MinBlockGasLimit {
+		gasCeil = max(gasCeil, ghost.MinBlockGasLimit)
+	}
 
 	// Construct the sealing block header.
 	header := &types.Header{
@@ -1726,8 +1748,8 @@ func (w *worker) postSideBlock(event core.ChainSideEvent) {
 func totalFees(block *types.Block, receipts []*types.Receipt) *big.Int {
 	feesWei := new(big.Int)
 	for i, tx := range block.Transactions() {
-		// A reveal pays its tip from hidden value, not per gas.
-		if tx.IsGhostReveal() {
+		// A reveal or bundle pays its tip from hidden value, not per gas.
+		if tx.IsGhostReveal() || tx.Type() == types.GhostBundleTxType {
 			continue
 		}
 		minerFee, _ := tx.EffectiveGasTip(block.BaseFee())

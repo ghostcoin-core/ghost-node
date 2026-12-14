@@ -150,3 +150,52 @@ func TestPublicRootFreeBlockFitsMessageCapAndCountsRawSigTxs(t *testing.T) {
 		measure(c.name, &BlockBodiesRLPPacket{RequestId: math.MaxUint64, BlockBodiesRLPResponse: bodies})
 	}
 }
+
+// TestServiceGetBlockBodiesSplitsOversizedMultiBodyReply verifies that when a
+// softResponseLimit-sized body is followed by a large (~8.6 MiB) body whose
+// combined size would exceed maxMessageSize (10 MiB), ServiceGetBlockBodiesQuery
+// stops before appending the second body so the reply never crosses the P2P cap.
+func TestServiceGetBlockBodiesSplitsOversizedMultiBodyReply(t *testing.T) {
+	var (
+		db     = rawdb.NewMemoryDatabase()
+		engine = ethash.NewFaker()
+		gspec  = &genesisT.Genesis{
+			Config:   params.TestChainConfig,
+			GasLimit: 40_000_000,
+			Alloc:    genesisT.GenesisAlloc{testAddr: {Balance: new(big.Int).Mul(big.NewInt(1_000_000), big.NewInt(1_000_000_000_000_000_000))}},
+		}
+		genesis = core.GenesisToBlock(gspec, nil).Hash()
+	)
+	const largeBodyTarget = 8_600_000 // ~8.6 MiB: fits alone, overflows 10 MiB after softResponseLimit
+	_, blocks, _ := core.GenerateChainWithGenesis(gspec, engine, 2, func(i int, b *core.BlockGen) {
+		switch i {
+		case 0:
+			b.AddTx(sizedZeroDataTx(t, genesis, b.TxNonce(testAddr), b.BaseFee(), softResponseLimit-1, bodySize))
+		case 1:
+			b.AddTx(sizedZeroDataTx(t, genesis, b.TxNonce(testAddr), b.BaseFee(), largeBodyTarget, bodySize))
+		}
+	})
+	chain, err := core.NewBlockChain(db, nil, gspec, nil, engine, vm.Config{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chain.Stop()
+	if n, err := chain.InsertChain(blocks); err != nil {
+		t.Fatalf("block %d not imported: %v", n+1, err)
+	}
+
+	// Together, blocks[0] and blocks[1] exceed 10 MiB, so the query must split
+	// after the first body and stay strictly under maxMessageSize.
+	bodies := ServiceGetBlockBodiesQuery(chain, GetBlockBodiesRequest{blocks[0].Hash(), blocks[1].Hash()})
+	if len(bodies) != 1 {
+		t.Fatalf("multi-body query returned %d bodies, want 1 so reply stays under maxMessageSize", len(bodies))
+	}
+	encodedSize(t, "split multi-body reply", &BlockBodiesRLPPacket{RequestId: math.MaxUint64, BlockBodiesRLPResponse: bodies})
+
+	// Requested alone, the large body still fits under maxMessageSize.
+	single := ServiceGetBlockBodiesQuery(chain, GetBlockBodiesRequest{blocks[1].Hash()})
+	if len(single) != 1 {
+		t.Fatalf("single large-body query returned %d bodies, want 1", len(single))
+	}
+	encodedSize(t, "single large body reply", &BlockBodiesRLPPacket{RequestId: math.MaxUint64, BlockBodiesRLPResponse: single})
+}

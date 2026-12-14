@@ -103,7 +103,7 @@ func TestCommitBurnsAndRecordsCommitment(t *testing.T) {
 			Nonce:     0,
 			GasTipCap: new(big.Int).Mul(gwei, big.NewInt(100)),
 			GasFeeCap: new(big.Int).Mul(gwei, big.NewInt(100)),
-			Gas:       60_000 + accountExtraGas,
+			Gas:       60_000 + ghost.CommitExecutionGas + accountExtraGas,
 			To:        &ghost.CommitEntryAddress,
 			Value:     second.value.ToBig(),
 			Data:      data,
@@ -222,7 +222,7 @@ func TestCommitClaimingMoreThanBurnedIsRejected(t *testing.T) {
 	}
 	word := claimed.value.Bytes32()
 	extra := append(append([]byte{}, data...), word[:]...)
-	tx := f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, extra, 60_000)
+	tx := f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, extra, 60_000+ghost.CommitExecutionGas)
 	if _, err := applyTx(chain, st.Copy(), env.Header, tx); !errors.Is(err, ghostpriv.ErrCommitData) {
 		t.Fatalf("commit with a claimed amount: %v, want %v", err, ghostpriv.ErrCommitData)
 	}
@@ -304,21 +304,21 @@ func TestCommitRejections(t *testing.T) {
 		want  error
 		wantB error // a second error the result must also match
 	}{
-		{"nonce too high, bad data", f.callTx(keyA, 5, ghost.CommitEntryAddress, oneGhost, nil, 60_000), false, core.ErrNonceTooHigh, nil},
+		{"nonce too high, bad data", f.callTx(keyA, 5, ghost.CommitEntryAddress, oneGhost, nil, 60_000+ghost.CommitExecutionGas), false, core.ErrNonceTooHigh, nil},
 		{"intrinsic gas, bad data", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, goodData[:100], 21_000), false, core.ErrIntrinsicGas, nil},
-		{"empty data", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, nil, 60_000), false, ghostpriv.ErrCommitData, nil},
-		{"429 bytes", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, goodData[:429], 60_000), false, ghostpriv.ErrCommitData, nil},
-		{"431 bytes, an extra field", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, append(append([]byte{}, goodData...), 1), 60_000), false, ghostpriv.ErrCommitData, nil},
-		{"414 bytes of version 1", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, versionOneCommitData(good.f, good.note), 60_000), false, ghostpriv.ErrCommitData, nil},
-		{"430 bytes of version 1", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, withData(func(d []byte) []byte { d[1] = 1; return d }), 60_000), false, ghostpriv.ErrCommitData, nil},
-		{"430 bytes of version 2", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, withData(func(d []byte) []byte { d[1] = 2; return d }), 60_000), false, ghostpriv.ErrCommitData, nil},
-		{"206 bytes of version 2, a 156-byte note", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, versionTwoCommitData(good.f, make([]byte, ghostpriv.SaltSize), good.note[:156]), 60_000), false, ghostpriv.ErrCommitData, nil},
-		{"version 0", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, withData(func(d []byte) []byte { d[1] = 0; return d }), 60_000), false, ghostpriv.ErrCommitData, nil},
-		{"zero F, zero value", f.callTx(keyA, 0, ghost.CommitEntryAddress, new(big.Int), zeroF, 60_000), false, ghostpriv.ErrCommitZeroF, nil},
-		{"zero value", f.callTx(keyA, 0, ghost.CommitEntryAddress, new(big.Int), goodData, 60_000), false, ghostpriv.ErrCommitAmount, nil},
-		{"2^96, beyond funds", f.callTx(keyA, 0, ghost.CommitEntryAddress, over, goodData, 60_000), false, ghostpriv.ErrCommitAmount, nil},
-		{"V_MAX, beyond funds", f.callTx(keyA, 0, ghost.CommitEntryAddress, vmax, goodData, 60_000), false, core.ErrInsufficientFunds, nil},
-		{"whole balance, no gas left", f.callTx(keyA, 0, ghost.CommitEntryAddress, startBal, goodData, 60_000), true, core.ErrInsufficientFunds, nil},
+		{"empty data", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, nil, 60_000+ghost.CommitExecutionGas), false, ghostpriv.ErrCommitData, nil},
+		{"429 bytes", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, goodData[:429], 60_000+ghost.CommitExecutionGas), false, ghostpriv.ErrCommitData, nil},
+		{"431 bytes, an extra field", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, append(append([]byte{}, goodData...), 1), 60_000+ghost.CommitExecutionGas), false, ghostpriv.ErrCommitData, nil},
+		{"414 bytes of version 1", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, versionOneCommitData(good.f, good.note), 60_000+ghost.CommitExecutionGas), false, ghostpriv.ErrCommitData, nil},
+		{"430 bytes of version 1", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, withData(func(d []byte) []byte { d[1] = 1; return d }), 60_000+ghost.CommitExecutionGas), false, ghostpriv.ErrCommitData, nil},
+		{"430 bytes of version 2", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, withData(func(d []byte) []byte { d[1] = 2; return d }), 60_000+ghost.CommitExecutionGas), false, ghostpriv.ErrCommitData, nil},
+		{"206 bytes of version 2, a 156-byte note", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, versionTwoCommitData(good.f, make([]byte, ghostpriv.SaltSize), good.note[:156]), 60_000+ghost.CommitExecutionGas), false, ghostpriv.ErrCommitData, nil},
+		{"version 0", f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, withData(func(d []byte) []byte { d[1] = 0; return d }), 60_000+ghost.CommitExecutionGas), false, ghostpriv.ErrCommitData, nil},
+		{"zero F, zero value", f.callTx(keyA, 0, ghost.CommitEntryAddress, new(big.Int), zeroF, 60_000+ghost.CommitExecutionGas), false, ghostpriv.ErrCommitZeroF, nil},
+		{"zero value", f.callTx(keyA, 0, ghost.CommitEntryAddress, new(big.Int), goodData, 60_000+ghost.CommitExecutionGas), false, ghostpriv.ErrCommitAmount, nil},
+		{"2^96, beyond funds", f.callTx(keyA, 0, ghost.CommitEntryAddress, over, goodData, 60_000+ghost.CommitExecutionGas), false, ghostpriv.ErrCommitAmount, nil},
+		{"V_MAX, beyond funds", f.callTx(keyA, 0, ghost.CommitEntryAddress, vmax, goodData, 60_000+ghost.CommitExecutionGas), false, core.ErrInsufficientFunds, nil},
+		{"whole balance, no gas left", f.callTx(keyA, 0, ghost.CommitEntryAddress, startBal, goodData, 60_000+ghost.CommitExecutionGas), true, core.ErrInsufficientFunds, nil},
 		{"tree filled in this block", f.commitTx(keyA, 0, good), true, ghostpriv.ErrCommitTree, ghosttree.ErrFillingBlock},
 	}
 	for _, tt := range tests {
@@ -389,7 +389,7 @@ func (f *fixture) saltedCommitTx(key *mldsa44.PrivateKey, nonce uint64, c coin, 
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return f.callTx(key, nonce, ghost.CommitEntryAddress, c.value.ToBig(), data, 60_000)
+	return f.callTx(key, nonce, ghost.CommitEntryAddress, c.value.ToBig(), data, 60_000+ghost.CommitExecutionGas)
 }
 
 // historyChain is a chain of the fixture that keeps the tree history in its
@@ -602,7 +602,7 @@ func TestSaltedCommitDataLengthIsExact(t *testing.T) {
 	env, st := nextEnv(t, chain, chain.CurrentBlock(), common.Address{0xcb})
 	for _, w := range wrong {
 		cp := st.Copy()
-		tx := f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, w.data, 60_000)
+		tx := f.callTx(keyA, 0, ghost.CommitEntryAddress, oneGhost, w.data, 60_000+ghost.CommitExecutionGas)
 		if _, err := applyTx(chain, cp, env.Header, tx); !errors.Is(err, ghostpriv.ErrCommitData) {
 			t.Errorf("%s on the chain: %v, want %v", w.name, err, ghostpriv.ErrCommitData)
 		}
@@ -917,7 +917,7 @@ func TestVersionOneCommitDataRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cp := st.Copy()
-			if _, err := applyTx(chain, cp, env.Header, f.callTx(keyA, 0, tc.to, tc.value, v1, 60_000)); !errors.Is(err, ghostpriv.ErrCommitData) {
+			if _, err := applyTx(chain, cp, env.Header, f.callTx(keyA, 0, tc.to, tc.value, v1, 60_000+ghost.CommitExecutionGas)); !errors.Is(err, ghostpriv.ErrCommitData) {
 				t.Fatalf("error %v, want %v", err, ghostpriv.ErrCommitData)
 			}
 			if n := coinLeafCount(cp); n != 0 {
@@ -925,6 +925,57 @@ func TestVersionOneCommitDataRefused(t *testing.T) {
 			}
 			if n := dataLeafCount(cp); n != 0 {
 				t.Errorf("data tree took %d leaves", n)
+			}
+		})
+	}
+}
+
+// TestCommitExecutionGasEnforced checks that coin and data commits charge
+// ghost.CommitExecutionGas on top of standard intrinsic calldata/signature gas,
+// reject commits supplied with less than that minimum, and remain well below
+// the 500,000 gas commit cap.
+func TestCommitExecutionGasEnforced(t *testing.T) {
+	f := newFixture(t, ghost.InternalNetGasLimit, nil)
+	chain := f.newChain()
+	env, st := nextEnv(t, chain, chain.CurrentBlock(), common.Address{0xcb})
+
+	c := testCoin("commit-gas", oneGhost)
+	data, err := ghostpriv.SaltedCommitData(c.f, testSalt(0x33), c.note)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		to    common.Address
+		value *big.Int
+	}{
+		{"coin commit", ghost.CommitEntryAddress, oneGhost},
+		{"data commit", ghost.DataCommitEntryAddress, ghostpriv.DataReserve.ToBig()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Measure exact intrinsic gas by applying a generous commit first.
+			okTx := f.callTx(keyA, 0, tc.to, tc.value, data, 500_000)
+			rec, err := applyTx(chain, st.Copy(), env.Header, okTx)
+			if err != nil {
+				t.Fatalf("valid commit rejected: %v", err)
+			}
+			if rec.GasUsed <= ghost.CommitExecutionGas {
+				t.Fatalf("gas used %d does not include CommitExecutionGas %d", rec.GasUsed, ghost.CommitExecutionGas)
+			}
+			if rec.GasUsed >= 500_000 {
+				t.Fatalf("gas used %d exceeds 500,000 cap", rec.GasUsed)
+			}
+			// Supplying 1 gas less than the exact required intrinsic gas must
+			// fail with core.ErrIntrinsicGas and write no tree leaves.
+			// Note: f.callTx adds accountExtraGas, so subtract it here.
+			shortTx := f.callTx(keyA, 0, tc.to, tc.value, data, rec.GasUsed-1-accountExtraGas)
+			cp := st.Copy()
+			if _, err := applyTx(chain, cp, env.Header, shortTx); !errors.Is(err, core.ErrIntrinsicGas) {
+				t.Fatalf("under-gassed commit error %v, want %v", err, core.ErrIntrinsicGas)
+			}
+			if coinLeafCount(cp) != 0 || dataLeafCount(cp) != 0 {
+				t.Fatal("under-gassed commit mutated tree state")
 			}
 		})
 	}

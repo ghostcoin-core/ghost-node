@@ -289,7 +289,7 @@ func TestBundleBodyIsRevealWithoutProof(t *testing.T) {
 		t.Fatal("bodies are not in order after the root proof")
 	}
 	tx, err := types.NewGhostBundleTx(benv)
-	if err != nil || tx.Gas() != 2*ghostpriv.GasPriv {
+	if err != nil || tx.Gas() != types.GhostBundleGas(2) {
 		t.Fatalf("bundle transaction: %v", err)
 	}
 	back, err := ghostpriv.DecodeBundle(benv)

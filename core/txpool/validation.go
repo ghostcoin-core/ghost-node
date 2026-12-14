@@ -89,7 +89,9 @@ func ValidateTransaction(tx *types.Transaction, head *types.Header, signer types
 		return fmt.Errorf("%w: type %d rejected, pool not yet in Berlin", core.ErrTxTypeNotSupported, tx.Type())
 	}
 	// Check whether the init code size has been exceeded
-	if opts.Config.IsEnabledByTime(opts.Config.GetEIP3860TransitionTime, &head.Time) && tx.To() == nil && uint64(len(tx.Data())) > vars.MaxInitCodeSize {
+	isEIP3860 := opts.Config.IsEnabledByTime(opts.Config.GetEIP3860TransitionTime, &head.Time) ||
+		opts.Config.IsEnabled(opts.Config.GetEIP3860Transition, head.Number)
+	if isEIP3860 && tx.To() == nil && uint64(len(tx.Data())) > vars.MaxInitCodeSize {
 		return fmt.Errorf("%w: code size %v, limit %v", core.ErrMaxInitCodeSizeExceeded, len(tx.Data()), vars.MaxInitCodeSize)
 	}
 	// Transactions can't be negative. This may never happen using RLP decoded
@@ -120,7 +122,7 @@ func ValidateTransaction(tx *types.Transaction, head *types.Header, signer types
 	}
 	// Ensure the transaction has more gas than the bare minimum needed to cover
 	// the transaction metadata
-	intrGas, err := core.IntrinsicGas(tx.Data(), tx.AccessList(), tx.To() == nil, true, opts.Config.IsEnabled(opts.Config.GetEIP2028Transition, head.Number), opts.Config.IsEnabledByTime(opts.Config.GetEIP3860TransitionTime, &head.Time))
+	intrGas, err := core.IntrinsicGas(tx.Data(), tx.AccessList(), tx.To() == nil, true, opts.Config.IsEnabled(opts.Config.GetEIP2028Transition, head.Number), isEIP3860)
 	if err != nil {
 		return err
 	}
@@ -132,6 +134,12 @@ func ValidateTransaction(tx *types.Transaction, head *types.Header, signer types
 		return core.ErrGasUintOverflow
 	}
 	intrGas += extraGas
+	if to := tx.To(); to != nil && ghost.IsCommitEntry(*to) {
+		if intrGas > math.MaxUint64-ghost.CommitExecutionGas {
+			return core.ErrGasUintOverflow
+		}
+		intrGas += ghost.CommitExecutionGas
+	}
 	if tx.Gas() < intrGas {
 		return fmt.Errorf("%w: gas %v, minimum needed %v", core.ErrIntrinsicGas, tx.Gas(), intrGas)
 	}
