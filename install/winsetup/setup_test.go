@@ -316,6 +316,10 @@ func fakeGeth(t *testing.T, accounts *int) func(string, ...string) ([]byte, erro
 		}
 		switch {
 		case len(args) == 1 && args[0] == "version":
+			if rest, ok := strings.CutPrefix(string(content), "version:"); ok {
+				ver := strings.TrimSpace(strings.SplitN(rest, "\n", 2)[0])
+				return []byte("Geth\nVersion: " + ver + "\n"), nil
+			}
 			return []byte("Geth\nVersion: 1.0.0-test\n"), nil
 		case len(args) == 6 && args[0] == "--datadir" && args[2] == "account" && args[3] == "new" && args[4] == "--password":
 			if _, err := os.Stat(args[5]); err != nil {
@@ -1578,4 +1582,96 @@ func TestWinSetupRefusesWithoutVerifier(t *testing.T) {
 			t.Errorf("%q: stdout %q", args, stdout.String())
 		}
 	}
+}
+
+func TestWindowsUpdateRefusesDowngrade(t *testing.T) {
+	rs := newReleaseServer(t)
+	s := newSigner(t)
+	rs.publish(s, gethArchive(t, "version:2.1.0\nbinary-v2.1.0"))
+	e := newEnv(t, rs, s.pub)
+	if out, err := e.run(); err != nil {
+		t.Fatalf("install v2.1.0 failed: %v\n%s", err, out)
+	}
+	e.requireRunning("version:2.1.0\nbinary-v2.1.0")
+	startedBefore := e.procs.started()
+
+	// A validly signed older release (2.0.9) is refused before stopping the node or replacing geth.exe.
+	rs.publish(s, gethArchive(t, "version:2.0.9\nbinary-v2.0.9"))
+	_, err := e.run("--update")
+	if err == nil || !strings.Contains(err.Error(), "refusing to downgrade") {
+		t.Fatalf("downgrade to 2.0.9 was not refused: %v", err)
+	}
+	e.requireRunning("version:2.1.0\nbinary-v2.1.0")
+	if got := e.procs.started(); got != startedBefore {
+		t.Fatalf("downgrade attempt restarted running node (starts %d -> %d)", startedBefore, got)
+	}
+
+	// Re-running the installer with a pre-release older than stable (2.1.0-rc1 < 2.1.0) is also refused.
+	rs.publish(s, gethArchive(t, "version:2.1.0-rc1\nbinary-v2.1.0-rc1"))
+	_, err = e.run()
+	if err == nil || !strings.Contains(err.Error(), "refusing to downgrade") {
+		t.Fatalf("re-install downgrade to 2.1.0-rc1 was not refused: %v", err)
+	}
+
+	// Same version with a new binary hash is allowed when no release-build is set, and a newer release (2.2.0) upgrades cleanly.
+	rs.publish(s, gethArchive(t, "version:2.2.0\nbinary-v2.2.0"))
+	if out, err := e.run("--update"); err != nil {
+		t.Fatalf("upgrade to 2.2.0 failed: %v\n%s", err, out)
+	}
+	e.requireRunning("version:2.2.0\nbinary-v2.2.0")
+}
+
+func TestWindowsUpdateEnforcesSignedReleaseBuildMonotonicity(t *testing.T) {
+	rs := newReleaseServer(t)
+	s := newSigner(t)
+	buildArchive := func(gethBody, build string) []byte {
+		entries := []tarEntry{{name: gethExeName, body: gethBody}}
+		if build != "" {
+			entries = append(entries, tarEntry{name: "release-build", body: build + "\n"})
+		}
+		return tarGz(t, entries...)
+	}
+	// Same geth version string (as params/version.go stays constant across tags),
+	// distinguished by the signed release-build embedded inside the archive.
+	rs.publish(s, buildArchive("version:1.12.24-unstable\nbuild-2001000", "2001000"))
+	e := newEnv(t, rs, s.pub)
+	if out, err := e.run(); err != nil {
+		t.Fatalf("install build 2001000 failed: %v\n%s", err, out)
+	}
+	e.requireRunning("version:1.12.24-unstable\nbuild-2001000")
+	startedBefore := e.procs.started()
+
+	// Replay of an older signed build with identical geth version is refused.
+	rs.publish(s, buildArchive("version:1.12.24-unstable\nbuild-2000999", "2000999"))
+	if _, err := e.run("--update"); err == nil || !strings.Contains(err.Error(), "refusing to downgrade") {
+		t.Fatalf("older release-build replay was not refused: %v", err)
+	}
+
+	// Different binary claiming the same build number is refused.
+	rs.publish(s, buildArchive("version:1.12.24-unstable\nbuild-2001000-alt", "2001000"))
+	if _, err := e.run("--update"); err == nil || !strings.Contains(err.Error(), "refusing to downgrade") {
+		t.Fatalf("equal-build different-binary replay was not refused: %v", err)
+	}
+
+	// Archive missing release-build cannot replace a build-tracked installation.
+	rs.publish(s, buildArchive("version:1.12.24-unstable\nno-build-file", ""))
+	if _, err := e.run("--update"); err == nil || !strings.Contains(err.Error(), "refusing to downgrade") {
+		t.Fatalf("archive without release-build was not refused: %v", err)
+	}
+	if got := e.procs.started(); got != startedBefore {
+		t.Fatalf("refused downgrade attempts restarted node (%d -> %d)", startedBefore, got)
+	}
+
+	// Re-checking the exact same archive (same binary + same build) is an up-to-date no-op.
+	rs.publish(s, buildArchive("version:1.12.24-unstable\nbuild-2001000", "2001000"))
+	if out, err := e.run("--update"); err != nil || !strings.Contains(out, "up to date") {
+		t.Fatalf("same archive up-to-date check failed: err=%v out=%s", err, out)
+	}
+
+	// Strictly higher signed release-build upgrades cleanly even with identical geth version.
+	rs.publish(s, buildArchive("version:1.12.24-unstable\nbuild-2002000", "2002000"))
+	if out, err := e.run("--update"); err != nil {
+		t.Fatalf("upgrade to build 2002000 failed: %v\n%s", err, out)
+	}
+	e.requireRunning("version:1.12.24-unstable\nbuild-2002000")
 }

@@ -173,6 +173,8 @@ jobs:
         env:
           OS: ${{ matrix.os }}
           ARCH: ${{ matrix.arch }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
           test "$(go env GOOS)/$(go env GOARCH)" = "$OS/$ARCH"
@@ -191,12 +193,18 @@ jobs:
             echo "$kind"
             [[ $kind == *"statically linked"* ]] || { echo "ghost-dash is not statically linked"; exit 1; }
           fi
+          release_build=0
+          part='(0|[1-9][0-9]{0,2})'
+          if [ "$REF_TYPE" = tag ] && [[ $REF_NAME =~ ^v$part\.$part\.$part$ ]]; then
+            release_build=$(( BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3] ))
+          fi
           mkdir -p dist/stage
           cp "build/bin/$exe" "dist/stage/$exe"
           cp "dist/dash/$dash" "dist/stage/$dash"
+          printf '%s\n' "$release_build" > dist/stage/release-build
           archive="ghost-node-$OS-$ARCH.tar.gz"
-          tar -C dist/stage -czf "dist/$archive" "$exe" "$dash"
-          test "$(tar -tzf "dist/$archive" | sort | tr '\n' ' ')" = "$(printf '%s\n' "$dash" "$exe" | sort | tr '\n' ' ')"
+          tar -C dist/stage -czf "dist/$archive" "$exe" "$dash" release-build
+          test "$(tar -tzf "dist/$archive" | sort | tr '\n' ' ')" = "$(printf '%s\n' "$dash" "$exe" release-build | sort | tr '\n' ' ')"
           tar -tzf "dist/$archive"
       # A Windows build has no reveal proof verifier, so it would reject every
       # block holding a reveal and fork off the network: it is built and

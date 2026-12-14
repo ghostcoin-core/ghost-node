@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/ethereum/go-ethereum/common/lru"
 )
 
 var (
@@ -50,23 +52,41 @@ func (b Budget) Validate() error {
 
 // budgeter charges requests to a Budget. Windows are fixed: the first
 // request after a window has run out opens the next one with every budget
-// full. A client is kept only while it has a request charged in the current
-// window, so the clients held are never more than Total.
+// full. Validated requests are held in clients (bounded by Total); pending or
+// malformed query charges live in a bounded LRU badClients so unvalidated
+// requests from distinct clients can never grow memory unboundedly or spend
+// the shared Total budget.
 type budgeter struct {
 	budget Budget
 	now    func() time.Time
 
-	mu      sync.Mutex
-	start   time.Time      // start of the current window; zero before the first request
-	total   int            // requests charged in the current window
-	clients map[string]int // requests charged to each client in the current window
+	mu         sync.Mutex
+	gen        uint64 // incremented on every window reset
+	start      time.Time
+	total      int                       // validated requests charged in the current window
+	clients    map[string]int            // validated requests per client (<= Total entries)
+	badClients lru.BasicLRU[string, int] // bounded unvalidated/malformed query counts per client
 }
 
 func newBudgeter(b Budget) (*budgeter, error) {
 	if err := b.Validate(); err != nil {
 		return nil, err
 	}
-	return &budgeter{budget: b, now: time.Now, clients: make(map[string]int)}, nil
+	badCap := max(b.Total*2, 1024)
+	return &budgeter{
+		budget:     b,
+		now:        time.Now,
+		clients:    make(map[string]int),
+		badClients: lru.NewBasicLRU[string, int](badCap),
+	}, nil
+}
+
+func (g *budgeter) clientUsedLocked(client string) int {
+	n := g.clients[client]
+	if bad, ok := g.badClients.Peek(client); ok {
+		n += bad
+	}
+	return n
 }
 
 // charge charges one request to client, or refuses it with ErrClientBudget
@@ -75,13 +95,8 @@ func (g *budgeter) charge(client string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	now := g.now()
-	if g.start.IsZero() || now.Sub(g.start) >= g.budget.Window || now.Before(g.start) {
-		g.start = now
-		g.total = 0
-		clear(g.clients)
-	}
-	if g.clients[client] >= g.budget.PerClient {
+	g.maybeResetLocked()
+	if g.clientUsedLocked(client) >= g.budget.PerClient {
 		return fmt.Errorf("%w: %d requests per %v", ErrClientBudget, g.budget.PerClient, g.budget.Window)
 	}
 	if g.total >= g.budget.Total {
@@ -92,6 +107,75 @@ func (g *budgeter) charge(client string) error {
 	return nil
 }
 
+// chargeClient checks both per-client and global limits and records a bounded
+// per-client reservation tagged with the current window generation. Callers
+// that validate input (such as PIR queries) call commitTotal(client, gen) only
+// after decoding succeeds so malformed requests never spend Total or grow
+// g.clients beyond Budget.Total.
+func (g *budgeter) chargeClient(client string) (uint64, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.maybeResetLocked()
+	if g.clientUsedLocked(client) >= g.budget.PerClient {
+		return 0, fmt.Errorf("%w: %d requests per %v", ErrClientBudget, g.budget.PerClient, g.budget.Window)
+	}
+	if g.total >= g.budget.Total {
+		return 0, fmt.Errorf("%w: %d requests per %v", ErrTotalBudget, g.budget.Total, g.budget.Window)
+	}
+	bad, _ := g.badClients.Get(client)
+	g.badClients.Add(client, bad+1)
+	return g.gen, nil
+}
+
+// commitTotal promotes a validated reservation from window generation gen to
+// the shared global budget. If the window rolled over since chargeClient (by
+// this call or any concurrent call), per-client and global limits are
+// atomically revalidated and charged in the new window.
+func (g *budgeter) commitTotal(client string, gen uint64) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.maybeResetLocked()
+	if g.gen != gen {
+		if g.clientUsedLocked(client) >= g.budget.PerClient {
+			return fmt.Errorf("%w: %d requests per %v", ErrClientBudget, g.budget.PerClient, g.budget.Window)
+		}
+		if g.total >= g.budget.Total {
+			return fmt.Errorf("%w: %d requests per %v", ErrTotalBudget, g.budget.Total, g.budget.Window)
+		}
+		g.clients[client]++
+		g.total++
+		return nil
+	}
+	if g.total >= g.budget.Total {
+		return fmt.Errorf("%w: %d requests per %v", ErrTotalBudget, g.budget.Total, g.budget.Window)
+	}
+	if bad, ok := g.badClients.Peek(client); ok {
+		if bad <= 1 {
+			g.badClients.Remove(client)
+		} else {
+			g.badClients.Add(client, bad-1)
+		}
+	}
+	g.clients[client]++
+	g.total++
+	return nil
+}
+
+func (g *budgeter) maybeResetLocked() bool {
+	now := g.now()
+	if g.start.IsZero() || now.Sub(g.start) >= g.budget.Window || now.Before(g.start) {
+		g.gen++
+		g.start = now
+		g.total = 0
+		clear(g.clients)
+		g.badClients.Purge()
+		return true
+	}
+	return false
+}
+
 // used returns the requests charged to client and to all clients in the
 // current window.
 func (g *budgeter) used(client string) (int, int) {
@@ -100,5 +184,5 @@ func (g *budgeter) used(client string) (int, int) {
 	if now := g.now(); g.start.IsZero() || now.Sub(g.start) >= g.budget.Window || now.Before(g.start) {
 		return 0, 0
 	}
-	return g.clients[client], g.total
+	return g.clientUsedLocked(client), g.total
 }

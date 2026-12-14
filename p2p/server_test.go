@@ -23,6 +23,7 @@ import (
 	"io"
 	"math/rand"
 	"net"
+	"net/netip"
 	"reflect"
 	"strconv"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common/mclock"
 	"github.com/ethereum/go-ethereum/internal/testlog"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/p2p/enode"
@@ -794,4 +796,92 @@ func syncAddPeer(srv *Server, node *enode.Node) bool {
 			return false
 		}
 	}
+}
+
+func TestInboundThrottleAndPendingCapIPv6Subnet(t *testing.T) {
+	var clk mclock.Simulated
+	srv := &Server{Config: Config{clock: &clk}}
+
+	// Two distinct IPv6 hosts in the same /64 share inbound reconnect throttling.
+	ip1 := netip.MustParseAddr("2001:db8:1234:5678::1")
+	ip2 := netip.MustParseAddr("2001:db8:1234:5678::99")
+	ipOther := netip.MustParseAddr("2001:db8:1234:5679::1")
+	if err := srv.checkInboundConn(ip1); err != nil {
+		t.Fatalf("first IPv6 attempt rejected: %v", err)
+	}
+	if err := srv.checkInboundConn(ip2); err == nil {
+		t.Fatal("second IPv6 host in same /64 was not throttled")
+	}
+	if err := srv.checkInboundConn(ipOther); err != nil {
+		t.Fatalf("different IPv6 /64 unexpectedly throttled: %v", err)
+	}
+
+	// Pending inbound handshake cap applies per /64 subnet for non-LAN hosts.
+	var releases []func()
+	for i := 0; i < maxPendingInboundPerSubnet; i++ {
+		addr := netip.MustParseAddr("2001:db8:abcd:ef01::" + strconv.Itoa(i+1))
+		rel, err := srv.acquirePendingInbound(addr)
+		if err != nil {
+			t.Fatalf("pending slot %d rejected: %v", i, err)
+		}
+		releases = append(releases, rel)
+	}
+	if _, err := srv.acquirePendingInbound(netip.MustParseAddr("2001:db8:abcd:ef01::ff")); err == nil {
+		t.Fatal("pending handshake over subnet cap accepted")
+	}
+	// Releasing one slot admits the next connection from that subnet.
+	releases[0]()
+	rel, err := srv.acquirePendingInbound(netip.MustParseAddr("2001:db8:abcd:ef01::ff"))
+	if err != nil {
+		t.Fatalf("pending slot after release rejected: %v", err)
+	}
+	rel()
+	for _, r := range releases[1:] {
+		r()
+	}
+	// Loopback is exempt from the pending cap.
+	loop := netip.MustParseAddr("127.0.0.1")
+	for i := 0; i < maxPendingInboundPerSubnet+2; i++ {
+		r, err := srv.acquirePendingInbound(loop)
+		if err != nil {
+			t.Fatalf("loopback pending slot %d rejected: %v", i, err)
+		}
+		r()
+	}
+}
+
+func TestQSConnPeekMsgRejectsOversizedFirstFrame(t *testing.T) {
+	idA, err := qsconn.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idB, err := qsconn.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	dest := idB.ID()
+	client := qsconn.NewConn(c1, &dest, qsconn.Config{HandshakeTimeout: 5 * time.Second})
+	server := newQSConn(c2, idB, nil).(*qsconnTransport)
+
+	errc := make(chan error, 1)
+	go func() {
+		if _, err := client.Handshake(idA); err != nil {
+			errc <- err
+			return
+		}
+		// Send a frame larger than maxFirstMsgSize right after the encryption handshake.
+		_, err := client.Write(handshakeMsg, bytes.Repeat([]byte{0x42}, maxFirstMsgSize+1024))
+		errc <- err
+	}()
+	if _, err := server.doEncHandshake(); err != nil {
+		t.Fatalf("server enc handshake: %v", err)
+	}
+	if _, err := server.peekMsg(); err == nil {
+		t.Fatal("peekMsg accepted first frame exceeding maxFirstMsgSize")
+	}
+	<-errc
 }

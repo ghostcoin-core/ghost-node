@@ -217,6 +217,9 @@ func checkPublicConfig(t *testing.T, env *installEnv, name string) {
 	if countLines(lines, fmt.Sprintf("HTTPPort = %d", env.httpPort)) != 1 {
 		t.Fatalf("the config's HTTP port is not %d:\n%s", env.httpPort, config)
 	}
+	if countLines(lines, "[Eth.TxPool]") != 1 || countLines(lines, "NoLocals = true") != 1 {
+		t.Fatalf("the public config does not enable [Eth.TxPool] NoLocals = true:\n%s", config)
+	}
 }
 
 // checkPublished checks that the installer published the node's HTTP RPC at

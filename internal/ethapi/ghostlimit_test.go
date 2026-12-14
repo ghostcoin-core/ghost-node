@@ -366,3 +366,70 @@ type nilEscrowState struct{}
 func (nilEscrowState) StateAndHeaderByNumber(context.Context, rpc.BlockNumber) (*state.StateDB, *types.Header, error) {
 	return nil, nil, nil
 }
+
+func TestGhostRestoreLimiterIsolatedFromGhostReads(t *testing.T) {
+	savedRestore := ghostRestoreReads
+	savedReads := ghostReads
+	ghostRestoreReads = newGhostReadLimiter(2, 1000, 1000, 20*time.Millisecond, 16, nil)
+	ghostReads = newGhostReadLimiter(1, 1000, 1000, 20*time.Millisecond, 16, nil)
+	defer func() {
+		ghostRestoreReads = savedRestore
+		ghostReads = savedReads
+	}()
+
+	// Saturate all PIR restore units; regular ghost_* tree reads must still succeed.
+	holdRestore, err := ghostRestoreReads.acquire(context.Background(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holdRestore()
+
+	rel, err := ghostReads.acquire(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("ghostReads starved when ghostRestoreReads was saturated: %v", err)
+	}
+	rel()
+
+	// And NewGhostRestoreAPI uses ghostRestoreReads, not ghostReads.
+	api := NewGhostRestoreAPI(nil)
+	if api.limit != ghostRestoreReads {
+		t.Fatal("NewGhostRestoreAPI does not use dedicated ghostRestoreReads limiter")
+	}
+}
+
+func TestRPCStarkSubmitRateLimitIsPerSource(t *testing.T) {
+	saved := rpcStarkBudgets
+	rpcStarkBudgets = newSigBudgets(2, 5, nil)
+	defer func() { rpcStarkBudgets = saved }()
+
+	mock := newBackendMock()
+	backend := &sigcheckBackend{backendMock: mock}
+	env := make([]byte, types.GhostRevealEnvelopeSize)
+	env[0] = types.GhostRevealTxType
+	tx, err := types.NewGhostRevealTx(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One IPv4 source gets only 2 STARK submissions per second; the 3rd is rate-limited (-32005).
+	for i := 0; i < 2; i++ {
+		if _, err := SubmitTransaction(httpPeer(t, "203.0.113.9:100"+strconv.Itoa(i), ""), backend, tx); err != errSigcheckVerified {
+			t.Fatalf("submission %d: got %v, want %v", i, err, errSigcheckVerified)
+		}
+	}
+	_, err = SubmitTransaction(httpPeer(t, "203.0.113.9:2000", ""), backend, tx)
+	if !errors.Is(err, errStarkRPCBudget) {
+		t.Fatalf("3rd submission from same source: got %v, want %v", err, errStarkRPCBudget)
+	}
+	var coded rpc.Error
+	if !errors.As(err, &coded) || coded.ErrorCode() != -32005 {
+		t.Fatalf("STARK rate limit error missing -32005 code: %v", err)
+	}
+	// Another IP still succeeds under the global budget.
+	if _, err := SubmitTransaction(httpPeer(t, "198.51.100.88:3000", ""), backend, tx); err != errSigcheckVerified {
+		t.Fatalf("another source after flood: got %v, want %v", err, errSigcheckVerified)
+	}
+	// In-process / IPC caller is not rate-limited by HTTP STARK budgets.
+	if _, err := SubmitTransaction(context.Background(), backend, tx); err != errSigcheckVerified {
+		t.Fatalf("in-process caller unexpectedly rate-limited: %v", err)
+	}
+}

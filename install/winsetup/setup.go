@@ -399,11 +399,219 @@ func (s *setup) run(m mode) error {
 
 // release is a verified and unpacked release.
 type release struct {
-	geth    string // its geth.exe
-	genesis string // its genesis.json, "" if it has the network built in
-	sum     [32]byte
-	dash    string // its ghost-dash.exe, "" if it has no dashboard
-	dashSum [32]byte
+	geth     string // its geth.exe
+	genesis  string // its genesis.json, "" if it has the network built in
+	sum      [32]byte
+	version  semver
+	build    uint64 // monotonic release build number signed inside the archive
+	hasBuild bool
+	dash     string // its ghost-dash.exe, "" if it has no dashboard
+	dashSum  [32]byte
+}
+
+// semver is a parsed MAJOR.MINOR.PATCH[-PRERELEASE] release version used to
+// block silent release downgrades during updates.
+type semver struct {
+	major int
+	minor int
+	patch int
+	pre   string
+}
+
+func (v semver) String() string {
+	base := fmt.Sprintf("%d.%d.%d", v.major, v.minor, v.patch)
+	if v.pre != "" {
+		return base + "-" + v.pre
+	}
+	return base
+}
+
+var (
+	gethVersionLine = regexp.MustCompile(`(?m)^Version:\s*v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?\r?$`)
+	semverExact     = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$`)
+)
+
+func parseSemverString(raw string) (semver, bool) {
+	m := semverExact.FindStringSubmatch(strings.TrimSpace(raw))
+	if m == nil {
+		return semver{}, false
+	}
+	maj, err1 := strconv.Atoi(m[1])
+	min, err2 := strconv.Atoi(m[2])
+	pat, err3 := strconv.Atoi(m[3])
+	if err1 != nil || err2 != nil || err3 != nil {
+		return semver{}, false
+	}
+	return semver{major: maj, minor: min, patch: pat, pre: m[4]}, true
+}
+
+func parseGethVersion(out []byte) (semver, bool) {
+	m := gethVersionLine.FindSubmatch(out)
+	if m == nil {
+		return semver{}, false
+	}
+	maj, err1 := strconv.Atoi(string(m[1]))
+	min, err2 := strconv.Atoi(string(m[2]))
+	pat, err3 := strconv.Atoi(string(m[3]))
+	if err1 != nil || err2 != nil || err3 != nil {
+		return semver{}, false
+	}
+	return semver{major: maj, minor: min, patch: pat, pre: string(m[4])}, true
+}
+
+// compareSemver returns -1 if a < b, 0 if a == b, and +1 if a > b following
+// SemVer 2.0.0 precedence (a release without pre-release outranks one with it).
+func compareSemver(a, b semver) int {
+	if a.major != b.major {
+		if a.major < b.major {
+			return -1
+		}
+		return 1
+	}
+	if a.minor != b.minor {
+		if a.minor < b.minor {
+			return -1
+		}
+		return 1
+	}
+	if a.patch != b.patch {
+		if a.patch < b.patch {
+			return -1
+		}
+		return 1
+	}
+	if a.pre == b.pre {
+		return 0
+	}
+	if a.pre == "" {
+		return 1
+	}
+	if b.pre == "" {
+		return -1
+	}
+	ap := strings.Split(a.pre, ".")
+	bp := strings.Split(b.pre, ".")
+	for i := 0; i < len(ap) && i < len(bp); i++ {
+		if ap[i] == bp[i] {
+			continue
+		}
+		an, aErr := strconv.Atoi(ap[i])
+		bn, bErr := strconv.Atoi(bp[i])
+		switch {
+		case aErr == nil && bErr == nil:
+			if an < bn {
+				return -1
+			}
+			return 1
+		case aErr == nil:
+			return -1
+		case bErr == nil:
+			return 1
+		default:
+			if ap[i] < bp[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	if len(ap) < len(bp) {
+		return -1
+	}
+	if len(ap) > len(bp) {
+		return 1
+	}
+	return 0
+}
+
+func (s *setup) versionPath() string { return filepath.Join(s.home, "release-version") }
+func (s *setup) buildPath() string   { return filepath.Join(s.home, "release-build") }
+
+func parseReleaseBuild(blob []byte) (uint64, bool) {
+	line := strings.TrimSpace(string(blob))
+	if line == "" {
+		return 0, false
+	}
+	for _, r := range line {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseUint(line, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+func (s *setup) installedBuild() uint64 {
+	blob, err := os.ReadFile(s.buildPath())
+	if err != nil {
+		return 0
+	}
+	n, ok := parseReleaseBuild(blob)
+	if !ok {
+		return 0
+	}
+	return n
+}
+
+// installedVersion returns the highest known version already installed,
+// checking both the installed geth binary and the recorded release-version
+// high-water mark.
+func (s *setup) installedVersion() (semver, bool) {
+	var (
+		best semver
+		have bool
+	)
+	if blob, err := os.ReadFile(s.versionPath()); err == nil {
+		if v, ok := parseSemverString(string(blob)); ok {
+			best, have = v, true
+		}
+	}
+	if isFile(s.gethPath()) {
+		if out, err := s.runGeth(s.gethPath(), "version"); err == nil {
+			if v, ok := parseGethVersion(out); ok && (!have || compareSemver(v, best) > 0) {
+				best, have = v, true
+			}
+		}
+	}
+	return best, have
+}
+
+// checkNotDowngrade enforces monotonic release progression. When an installed
+// release recorded an authenticated release-build number (> 0), any replacement
+// binary must carry a strictly higher signed release-build (preventing replay
+// of older archives even when geth version strings match); identical binaries
+// at the same build are allowed as a no-op re-check. Semver precedence is also
+// checked as defense-in-depth.
+func (s *setup) checkNotDowngrade(rel *release, sameBinary bool) error {
+	if curBuild := s.installedBuild(); curBuild > 0 {
+		if !rel.hasBuild {
+			return fmt.Errorf("the downloaded release carries no release-build number while build %d is installed; refusing to downgrade", curBuild)
+		}
+		if rel.build < curBuild {
+			return fmt.Errorf("the downloaded release (build %d) is older than the installed release (build %d); refusing to downgrade", rel.build, curBuild)
+		}
+		if rel.build == curBuild && !sameBinary {
+			return fmt.Errorf("the downloaded release (build %d) is not newer than the installed release (build %d) and has a different binary; refusing to downgrade", rel.build, curBuild)
+		}
+	}
+	if cur, ok := s.installedVersion(); ok && compareSemver(rel.version, cur) < 0 {
+		return fmt.Errorf("the downloaded %s (%s) is older than the installed version (%s); refusing to downgrade", gethExeName, rel.version, cur)
+	}
+	return nil
+}
+
+func (s *setup) recordReleaseState(rel *release) error {
+	if err := writeFileAtomic(s.versionPath(), []byte(rel.version.String()+"\n")); err != nil {
+		return err
+	}
+	if rel.hasBuild && rel.build > 0 {
+		if err := writeFileAtomic(s.buildPath(), []byte(strconv.FormatUint(rel.build, 10)+"\n")); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // fetchRelease downloads the release archive and its signature into work,
@@ -448,9 +656,26 @@ func (s *setup) fetchRelease(work string) (*release, error) {
 			return nil, err
 		}
 	}
-	if out, err := s.runGeth(rel.geth, "version"); err != nil {
+	if buildFile := filepath.Join(dir, "release-build"); isRegular(buildFile) {
+		blob, err := os.ReadFile(buildFile)
+		if err != nil {
+			return nil, fmt.Errorf("could not read release-build in %s: %w", asset, err)
+		}
+		n, ok := parseReleaseBuild(blob)
+		if !ok {
+			return nil, fmt.Errorf("the release archive %s holds an invalid release-build", asset)
+		}
+		rel.build, rel.hasBuild = n, true
+	}
+	out, err := s.runGeth(rel.geth, "version")
+	if err != nil {
 		return nil, fmt.Errorf("the downloaded %s does not run on this computer: %v %s", gethExeName, err, lastLines(out))
 	}
+	ver, ok := parseGethVersion(out)
+	if !ok {
+		return nil, fmt.Errorf("could not read the version of the downloaded %s from: %s", gethExeName, lastLines(out))
+	}
+	rel.version = ver
 	return rel, nil
 }
 
@@ -589,6 +814,13 @@ func (s *setup) install() error {
 		return fmt.Errorf("%v; refusing to install. Nothing was installed", err)
 	}
 	first := !isFile(s.gethPath())
+	if !first {
+		have, err := fileSum(s.gethPath())
+		sameBinary := err == nil && have == rel.sum
+		if err := s.checkNotDowngrade(rel, sameBinary); err != nil {
+			return fmt.Errorf("%v; refusing to install. Nothing was installed", err)
+		}
+	}
 	dashboard := s.dashboard && rel.dash != ""
 	if dashboard {
 		if err := s.prepareDashboard(); err != nil {
@@ -610,6 +842,9 @@ func (s *setup) install() error {
 	}
 	if err := installFile(rel.geth, s.gethPath()); err != nil {
 		return fmt.Errorf("could not install %s: %w", gethExeName, err)
+	}
+	if err := s.recordReleaseState(rel); err != nil {
+		return fmt.Errorf("could not record the installed release metadata: %w", err)
 	}
 	if err := installFile(s.self, s.setupPath()); err != nil {
 		return fmt.Errorf("could not install %s: %w", setupExeName, err)
@@ -814,6 +1049,9 @@ func (s *setup) update(daily bool) error {
 	if err != nil {
 		return err
 	}
+	if err := s.checkNotDowngrade(rel, have == rel.sum); err != nil {
+		return fmt.Errorf("%v. Nothing was changed, and the running node was left alone", err)
+	}
 	threads, threadsChanged, err := s.minerThreads()
 	if err != nil {
 		return fmt.Errorf("%v; refusing to update. Nothing was changed, and the running node was left alone", err)
@@ -861,6 +1099,7 @@ func (s *setup) update(daily bool) error {
 	_, startErr := s.startNode(svc)
 	if startErr == nil {
 		os.Remove(previous)
+		_ = s.recordReleaseState(rel)
 		s.say("updated the node to the latest release and restarted it")
 		s.say("mining on %s", s.threadsSummary(threads))
 		return s.updateDashboard(rel)

@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"testing"
@@ -235,4 +236,69 @@ func TestRekeyBothDirections(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestReadLimitedAndProgressiveChunkedRead(t *testing.T) {
+	// ReadLimited rejects a frame exceeding maxData before reading payload.
+	ini, resp, _, raw := connectedPair(t)
+	var header [headerSize]byte
+	binary.BigEndian.PutUint32(header[:], codeSize+1024+tagSize)
+	go func() {
+		raw.Write(header[:])
+		raw.Close()
+	}()
+	if _, _, _, err := resp.ReadLimited(512); !errors.Is(err, errFrameSize) {
+		t.Fatalf("ReadLimited(512) with 1024-byte header: got %v, want %v", err, errFrameSize)
+	}
+	ini.Close()
+
+	// Helper with DefaultMaxMessageSize (16 MiB) for large progressive-read cases.
+	largePair := func() (*Conn, *Conn, net.Conn) {
+		iniKey, respKey := newTestIdentity(t), newTestIdentity(t)
+		p1, p2 := net.Pipe()
+		dest := respKey.ID()
+		cfg := Config{HandshakeTimeout: testConfig.HandshakeTimeout}
+		cIni, cResp := NewConn(p1, &dest, cfg), NewConn(p2, nil, cfg)
+		ri, rr := runHandshakes(cIni, cResp, iniKey, respKey)
+		if ri.err != nil || rr.err != nil {
+			t.Fatalf("handshake failed: initiator %v, responder %v", ri.err, rr.err)
+		}
+		t.Cleanup(func() { cIni.Close(); cResp.Close() })
+		return cIni, cResp, p1
+	}
+
+	// Progressive chunked read succeeds for a large valid frame (> initialReadChunk).
+	ini2, resp2, _ := largePair()
+	payload := bytes.Repeat([]byte{0x5a}, initialReadChunk*3+137)
+	errc := make(chan error, 1)
+	go func() {
+		_, err := ini2.Write(42, payload)
+		if err != nil {
+			ini2.Close()
+		}
+		errc <- err
+	}()
+	code, got, _, err := resp2.Read()
+	if err != nil {
+		t.Fatalf("large frame Read: %v", err)
+	}
+	if code != 42 || !bytes.Equal(got, payload) {
+		t.Fatalf("large frame mismatch: code=%d len=%d", code, len(got))
+	}
+	if err := <-errc; err != nil {
+		t.Fatalf("large frame Write: %v", err)
+	}
+
+	// Truncated multi-megabyte header fails cleanly on EOF without allocating full size.
+	var hugeHeader [headerSize]byte
+	binary.BigEndian.PutUint32(hugeHeader[:], codeSize+DefaultMaxMessageSize+tagSize)
+	ini3, resp3, raw3 := largePair()
+	go func() {
+		raw3.Write(hugeHeader[:])
+		raw3.Close()
+	}()
+	if _, _, _, err := resp3.Read(); !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("truncated huge frame: got %v, want EOF", err)
+	}
+	ini3.Close()
 }

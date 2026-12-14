@@ -18,6 +18,7 @@ package ghostpool
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"math/big"
@@ -1102,9 +1103,17 @@ func TestGhostPoolSlowCheckDoesNotBlockPool(t *testing.T) {
 	if otherErr != nil {
 		t.Fatalf("reveal of another marker refused while the bad one was checked: %v", otherErr)
 	}
-	requireErr(t, rivalErr, ErrMarkerPending, "rival of the reveal being checked")
+	// An unverified in-flight reveal must not reserve its marker and grief a
+	// competing valid reveal for the same marker (marker conflict is claimed
+	// only after proof verification succeeds).
+	if rivalErr != nil {
+		t.Fatalf("valid rival of unverified reveal was griefed: %v", rivalErr)
+	}
 	if !p.Has(valid.Hash()) {
 		t.Fatal("the reset dropped the valid reveal")
+	}
+	if !p.Has(rival.Hash()) {
+		t.Fatal("the valid rival reveal is not held")
 	}
 
 	close(verifier.release)
@@ -1116,10 +1125,6 @@ func TestGhostPoolSlowCheckDoesNotBlockPool(t *testing.T) {
 	}
 	if p.Has(bad.Hash()) {
 		t.Fatal("pool holds the refused reveal")
-	}
-	// The refused reveal's marker is free again.
-	if err := p.Add([]*types.Transaction{rival}, true, true)[0]; err != nil {
-		t.Fatalf("reveal of the freed marker refused: %v", err)
 	}
 	if run, _ := p.Stats(); run != 3 || len(p.validating) != 0 {
 		t.Fatalf("pool holds %d reveals and checks %d, want 3 and none", run, len(p.validating))
@@ -1440,5 +1445,168 @@ func TestGhostPoolRemembersRejectedHashes(t *testing.T) {
 		if only.lookup(hashAt(0)) != nil {
 			t.Errorf("refusal %v remembered", err)
 		}
+	}
+}
+
+func TestGhostPoolContextCancelWhileWaitingForSlot(t *testing.T) {
+	f := newFixture(t, 1, nil)
+	p := f.newPool()
+	fee := f.windowFee(2)
+
+	// Drain every verification slot (both remoteSlots and localSlot) so the
+	// next AddLocalContext must wait in takeSlot.
+	for i := 0; i < cap(p.remoteSlots); i++ {
+		p.remoteSlots <- struct{}{}
+	}
+	p.localSlot <- struct{}{}
+	defer func() {
+		<-p.localSlot
+		for i := 0; i < cap(p.remoteSlots); i++ {
+			<-p.remoteSlots
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	tx := f.revealWithFee(testMarker(50), recipient(50), fee)
+	err := p.AddLocalContext(ctx, tx)
+	requireErr(t, err, context.DeadlineExceeded, "cancelled wait for verification slot")
+	p.mu.RLock()
+	validating := len(p.validating)
+	locals := p.locals
+	p.mu.RUnlock()
+	if validating != 0 || locals != 0 {
+		t.Fatalf("cancelled check leaked state: validating=%d locals=%d", validating, locals)
+	}
+}
+
+func TestGhostPoolDropPeerKeepsBanSubnetAndRemoteStatus(t *testing.T) {
+	f := newFixture(t, 1, nil)
+	p := f.newPool()
+	fee := f.windowFee(2)
+	const subnet = "ip:2001:db8:abcd::/64"
+
+	// Hold one valid remote reveal from peer-a, then disconnect peer-a.
+	p.BindPeerSubnet("peer-a", subnet)
+	good := f.revealWithFee(testMarker(60), recipient(60), fee)
+	if err := addOne(p, "peer-a", good); err != nil {
+		t.Fatalf("good remote reveal refused: %v", err)
+	}
+	// Trigger PeerMaxFailedProofs bad proofs from peer-a.
+	for i := 0; i < PeerMaxFailedProofs; i++ {
+		bad := f.unproven(testMarker(61+i), fee, *f.genesis.Header().CoinTreeRoot)
+		err := addOne(p, "peer-a", bad)
+		if i == PeerMaxFailedProofs-1 {
+			requireErr(t, err, ErrPeerFailLimit, "reaching failed proof limit")
+		} else {
+			requireErr(t, err, ghostpriv.ErrRevealProof, "bad proof")
+		}
+	}
+	p.DropPeer("peer-a")
+
+	// Held entry must NOT be promoted to local=true on DropPeer.
+	p.mu.RLock()
+	held := p.all[good.Hash()]
+	p.mu.RUnlock()
+	if held == nil || held.local {
+		t.Fatalf("DropPeer promoted remote entry to local: held=%v", held)
+	}
+
+	// Reconnecting as the same peer ID stays banned.
+	extra := f.revealWithFee(testMarker(70), recipient(70), fee)
+	requireErr(t, addOne(p, "peer-a", extra), ErrPeerFailLimit, "same peer ID after DropPeer")
+
+	// Connecting with a brand-new peer ID from the same IPv6 /64 subnet stays banned.
+	p.BindPeerSubnet("peer-new-id", subnet)
+	requireErr(t, addOne(p, "peer-new-id", extra), ErrPeerFailLimit, "new peer ID on banned subnet")
+	if keep := p.FilterAnnounced("peer-new-id", []byte{types.GhostRevealTxType}, []uint32{types.GhostRevealEnvelopeSize}, []common.Hash{extra.Hash()}); keep[0] {
+		t.Fatal("FilterAnnounced accepted announcement from banned subnet")
+	}
+}
+
+func TestGhostPoolResetDoesNotReverifyProofs(t *testing.T) {
+	f := newFixture(t, 3, nil)
+	verifier := new(countVerifier)
+	p := f.newCountedPool(f.chain, verifier)
+	fee := f.windowFee(2)
+
+	tx := f.revealWithFee(testMarker(80), recipient(80), fee)
+	if err := addOne(p, "", tx); err != nil {
+		t.Fatalf("reveal refused: %v", err)
+	}
+	if got := verifier.checks.Swap(0); got != 1 {
+		t.Fatalf("initial admission verified proof %d times, want 1", got)
+	}
+
+	old := f.chain.CurrentBlock()
+	f.insert(2)
+	f.reset(p, old)
+	if !p.Has(tx.Hash()) {
+		t.Fatal("valid reveal dropped on Reset")
+	}
+	if got := verifier.checks.Load(); got != 0 {
+		t.Fatalf("Reset re-verified %d STARK proofs, want 0", got)
+	}
+}
+
+func TestGhostPoolBundleBadRootRejectedBeforeVerify(t *testing.T) {
+	f := newFixture(t, 1, nil)
+	verifier := new(rootCounter)
+	p := f.newCountedPool(f.chain, verifier)
+	fee := f.windowFee(2)
+
+	rev := f.bundledReveal(testMarker(90), fee)
+	rev.Root = common.HexToHash("0xdeadbeef")
+	badRootBundle := bundleTx(t, f.bundleOf(rev))
+
+	err := addOne(p, "peer-bundle", badRootBundle)
+	requireErr(t, err, ghostpriv.ErrBundleAllSkipped, "bundle with unknown coin root")
+	if got := verifier.roots.Load(); got != 0 {
+		t.Fatalf("bundle with ineligible root called VerifyBundle %d times, want 0", got)
+	}
+}
+
+func TestGhostPoolRPCPeerRecordsExpireAndPenaltyFollowsTTL(t *testing.T) {
+	f := newFixture(t, 2, nil)
+	p := f.newPool()
+	now := time.Unix(1_900_000_000, 0)
+	p.now = func() time.Time { return now }
+	fee := f.windowFee(2)
+
+	// Hit the failed-proof limit from an RPC peer source.
+	const rpcPeer = "rpc:198.51.100.42"
+	for i := 0; i < PeerMaxFailedProofs; i++ {
+		bad := f.unproven(testMarker(120+i), fee, *f.genesis.Header().CoinTreeRoot)
+		err := p.AddFromPeerContext(context.Background(), rpcPeer, bad)
+		if i == PeerMaxFailedProofs-1 {
+			requireErr(t, err, ErrPeerFailLimit, "rpc peer hitting failed proof limit")
+		} else {
+			requireErr(t, err, ghostpriv.ErrRevealProof, "rpc peer bad proof")
+		}
+	}
+	good := f.revealWithFee(testMarker(130), recipient(130), fee)
+	requireErr(t, p.AddFromPeerContext(context.Background(), rpcPeer, good), ErrPeerFailLimit, "rpc peer banned before TTL")
+
+	// Advance past rpcPeerIdleTTL (but before peerPenaltyTTL): idle RPC peer record
+	// is pruned on Reset, while the penalty in p.penalties still holds.
+	now = now.Add(rpcPeerIdleTTL + time.Second)
+	old := f.chain.CurrentBlock()
+	f.insert(2)
+	f.reset(p, old)
+	p.mu.RLock()
+	_, exists := p.peers[rpcPeer]
+	rpcCount := p.rpcPeers
+	p.mu.RUnlock()
+	if exists || rpcCount != 0 {
+		t.Fatalf("idle RPC peer not pruned on Reset: exists=%v rpcCount=%d", exists, rpcCount)
+	}
+	fee2 := f.windowFee(3)
+	good2 := f.revealWithFee(testMarker(131), recipient(131), fee2)
+	requireErr(t, p.AddFromPeerContext(context.Background(), rpcPeer, good2), ErrPeerFailLimit, "rpc peer penalty lost before peerPenaltyTTL")
+
+	// Advance past peerPenaltyTTL: the RPC peer's penalty expires cleanly.
+	now = now.Add(peerPenaltyTTL + time.Second)
+	if err := p.AddFromPeerContext(context.Background(), rpcPeer, good2); err != nil {
+		t.Fatalf("rpc peer still blocked after peerPenaltyTTL: %v", err)
 	}
 }

@@ -20,6 +20,9 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"net"
+	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum"
@@ -279,8 +282,54 @@ func (b *EthAPIBackend) SubscribeLogsEvent(ch chan<- []*types.Log) event.Subscri
 	return b.eth.BlockChain().SubscribeLogsEvent(ch)
 }
 
+// remoteRPCPeer reports whether an RPC request originated from a remote HTTP
+// or WebSocket client (either a non-loopback peer or a loopback reverse proxy
+// forwarding a client via X-Forwarded-For, such as Tailscale Funnel) and
+// returns a stable per-IP / IPv6-/64 peer identifier for pool rate limiting.
+func remoteRPCPeer(info rpc.PeerInfo) (bool, string) {
+	if info.Transport != "http" && info.Transport != "ws" {
+		return false, ""
+	}
+	host := info.RemoteAddr
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return true, "rpc:" + host
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() {
+		if info.HTTP.ForwardedFor == "" {
+			return false, ""
+		}
+		list := strings.Split(info.HTTP.ForwardedFor, ",")
+		fwd := strings.TrimSpace(list[len(list)-1])
+		if h, _, err := net.SplitHostPort(fwd); err == nil {
+			fwd = h
+		}
+		if a, err := netip.ParseAddr(strings.Trim(fwd, "[]")); err == nil {
+			addr = a.Unmap()
+		}
+	}
+	if addr.Is4() {
+		return true, "rpc:" + addr.String()
+	}
+	if p, err := addr.WithZone("").Prefix(64); err == nil {
+		return true, "rpc:" + p.String()
+	}
+	return true, "rpc:" + addr.String()
+}
+
 func (b *EthAPIBackend) SendTx(ctx context.Context, signedTx *types.Transaction) error {
-	return b.eth.txPool.Add([]*types.Transaction{signedTx}, true, false)[0]
+	remoteRPC, rpcPeer := remoteRPCPeer(rpc.PeerInfoFromContext(ctx))
+	if b.eth.ghostPool != nil && b.eth.ghostPool.Filter(signedTx) {
+		if remoteRPC {
+			return b.eth.ghostPool.AddFromPeerContext(ctx, rpcPeer, signedTx)
+		}
+		return b.eth.ghostPool.AddLocalContext(ctx, signedTx)
+	}
+	return b.eth.txPool.Add([]*types.Transaction{signedTx}, !remoteRPC, false)[0]
 }
 
 func (b *EthAPIBackend) GetPoolTransactions() (types.Transactions, error) {

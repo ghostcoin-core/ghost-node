@@ -452,6 +452,7 @@ func TestWrongPageIsCaught(t *testing.T) {
 		}},
 	} {
 		corrupt.damage()
+		c.h.clearCache()
 		if r, err := c.h.PageRoots(Coin, 0, anchor.Hash()); err == nil {
 			t.Errorf("%s: page roots served: %d", corrupt.name, len(r))
 		}
@@ -461,6 +462,7 @@ func TestWrongPageIsCaught(t *testing.T) {
 			}
 		}
 		corrupt.repair()
+		c.h.clearCache()
 		walletScan(t, c.h, Coin, 0, anchor)
 	}
 	// A header without the root of the kind is no anchor.
@@ -705,4 +707,51 @@ func TestHistoryKeepsTheSaltWithTheLeaf(t *testing.T) {
 		}
 	}
 	c.checkServed()
+}
+
+func TestHistoryViewCacheReuseCloneAndInvalidation(t *testing.T) {
+	c := newTestChain(t)
+	b1 := c.extend(1, 5000, 0)
+
+	// First call populates the cache.
+	roots1, err := c.h.PageRoots(Coin, 0, b1.hash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(roots1) != 2 {
+		t.Fatalf("got %d page roots, want 2", len(roots1))
+	}
+	key := viewKey{kind: Coin, treeIndex: 0, anchor: b1.hash()}
+	if c.h.cachedView(key) == nil {
+		t.Fatal("PageRoots did not populate viewCache")
+	}
+
+	// Mutating the returned slice must not corrupt the cached view.
+	orig0 := roots1[0]
+	roots1[0] = common.HexToHash("0xdeadbeef")
+	roots2, err := c.h.PageRoots(Coin, 0, b1.hash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if roots2[0] != orig0 {
+		t.Fatal("caller mutation corrupted cached view roots")
+	}
+
+	// ApplyBlock clears the cache.
+	c.extend(2, 10, 0)
+	if c.h.cachedView(key) != nil {
+		t.Fatal("ApplyBlock did not invalidate viewCache")
+	}
+
+	// Re-populate, then RevertBlock clears the cache.
+	if _, err := c.h.PageRoots(Coin, 0, b1.hash()); err != nil {
+		t.Fatal(err)
+	}
+	if c.h.cachedView(key) == nil {
+		t.Fatal("second PageRoots did not populate viewCache")
+	}
+	c.rewind(1)
+	if c.h.cachedView(key) != nil {
+		t.Fatal("RevertBlock did not invalidate viewCache")
+	}
 }

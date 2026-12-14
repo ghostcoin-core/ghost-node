@@ -24,6 +24,7 @@ import (
 	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/lru"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/ethdb"
 )
@@ -71,15 +72,94 @@ type Record struct {
 // (and Unwind while it deletes blocks); ApplyBlock and RevertBlock move it
 // one block at a time. The store derives nothing from state and prunes
 // nothing.
+// viewKey identifies a cached verified treeView for one tree at one anchor.
+type viewKey struct {
+	kind      Kind
+	treeIndex uint64
+	anchor    common.Hash
+}
+
+const (
+	// maxCachedViews and maxCachedViewRoots bound the in-memory treeView cache
+	// (262,144 roots = 8 MiB) so repeated page and page-root RPCs avoid
+	// rescanning LevelDB under RLock without unbounded memory growth.
+	maxCachedViews     = 64
+	maxCachedViewRoots = 262_144
+)
+
 type History struct {
 	p    Params
 	db   ethdb.Database
 	lock sync.RWMutex
+
+	cacheMu   sync.Mutex
+	viewCache *lru.BasicLRU[viewKey, *treeView]
+	viewRoots int
 }
 
 // NewHistory returns the tree history kept in db.
 func NewHistory(db ethdb.Database) *History {
-	return &History{p: Release, db: db}
+	c := lru.NewBasicLRU[viewKey, *treeView](maxCachedViews)
+	return &History{p: Release, db: db, viewCache: &c}
+}
+
+func (h *History) cachedView(key viewKey) *treeView {
+	h.cacheMu.Lock()
+	defer h.cacheMu.Unlock()
+	if h.viewCache == nil {
+		return nil
+	}
+	v, ok := h.viewCache.Get(key)
+	if !ok {
+		return nil
+	}
+	return v
+}
+
+func (h *History) storeView(key viewKey, v *treeView) {
+	if v == nil || len(v.roots) > maxCachedViewRoots {
+		return
+	}
+	h.cacheMu.Lock()
+	defer h.cacheMu.Unlock()
+	if h.viewCache == nil {
+		c := lru.NewBasicLRU[viewKey, *treeView](maxCachedViews)
+		h.viewCache = &c
+	}
+	if old, ok := h.viewCache.Peek(key); ok {
+		h.viewRoots -= len(old.roots)
+		h.viewCache.Remove(key)
+	}
+	for h.viewCache.Len() >= maxCachedViews || (h.viewCache.Len() > 0 && h.viewRoots+len(v.roots) > maxCachedViewRoots) {
+		_, evicted, ok := h.viewCache.RemoveOldest()
+		if !ok {
+			break
+		}
+		h.viewRoots -= len(evicted.roots)
+	}
+	h.viewCache.Add(key, v)
+	h.viewRoots += len(v.roots)
+}
+
+func (h *History) removeCachedView(key viewKey) {
+	h.cacheMu.Lock()
+	defer h.cacheMu.Unlock()
+	if h.viewCache == nil {
+		return
+	}
+	if old, ok := h.viewCache.Peek(key); ok {
+		h.viewRoots -= len(old.roots)
+		h.viewCache.Remove(key)
+	}
+}
+
+func (h *History) clearCache() {
+	h.cacheMu.Lock()
+	defer h.cacheMu.Unlock()
+	if h.viewCache != nil {
+		h.viewCache.Purge()
+	}
+	h.viewRoots = 0
 }
 
 // stored is a record as kept in the database: the block number, the leaf,
@@ -204,7 +284,11 @@ func (h *History) ApplyBlock(blockHash common.Hash, number uint64, records []Rec
 	if err := h.applyBlock(batch, blockHash, number, records); err != nil {
 		return err
 	}
-	return batch.Write()
+	if err := batch.Write(); err != nil {
+		return err
+	}
+	h.clearCache()
+	return nil
 }
 
 // applyBlock writes the records of a block and its block entry to batch,
@@ -349,7 +433,11 @@ func (h *History) RevertBlock(blockHash common.Hash) error {
 	if err := h.revertBlock(batch, blockHash); err != nil {
 		return err
 	}
-	return batch.Write()
+	if err := batch.Write(); err != nil {
+		return err
+	}
+	h.clearCache()
+	return nil
 }
 
 // revertBlock writes the removal of a block's records and block entry to

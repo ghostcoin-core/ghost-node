@@ -42,6 +42,12 @@ const (
 	tagSize    = chacha20poly1305.Overhead  // Poly1305 tag
 	keySize    = chacha20poly1305.KeySize   // one direction's key
 	nonceSize  = chacha20poly1305.NonceSize // 4 zero bytes, 8-byte counter
+
+	// initialReadChunk and maxReadChunk bound how much memory readRecord
+	// allocates before bytes actually arrive on the wire, preventing a
+	// spoofed multi-megabyte length header from forcing upfront allocation.
+	initialReadChunk = 64 * 1024
+	maxReadChunk     = 256 * 1024
 )
 
 // rekeyInterval is the number of records after which a direction's key is
@@ -125,21 +131,40 @@ func (s *cipherState) seal(plaintext []byte) []byte {
 	return out
 }
 
-// readRecord reads one record whose ciphertext length lies in [min, max] and
-// returns its plaintext and wire size. The length is checked before the
+// readRecord reads one record whose ciphertext length lies in [minSize, maxSize]
+// and returns its plaintext and wire size. The length is checked before the
 // ciphertext is read.
-func (s *cipherState) readRecord(r io.Reader, min, max uint32) ([]byte, int, error) {
+func (s *cipherState) readRecord(r io.Reader, minSize, maxSize uint32) ([]byte, int, error) {
 	var header [headerSize]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
 		return nil, 0, err
 	}
 	size := binary.BigEndian.Uint32(header[:])
-	if size < min || size > max {
-		return nil, 0, fmt.Errorf("%w: %d not in [%d, %d]", errFrameSize, size, min, max)
+	if size < minSize || size > maxSize {
+		return nil, 0, fmt.Errorf("%w: %d not in [%d, %d]", errFrameSize, size, minSize, maxSize)
 	}
-	ct := make([]byte, size)
-	if _, err := io.ReadFull(r, ct); err != nil {
-		return nil, 0, err
+	var ct []byte
+	if size <= initialReadChunk {
+		ct = make([]byte, size)
+		if _, err := io.ReadFull(r, ct); err != nil {
+			return nil, 0, err
+		}
+	} else {
+		ct = make([]byte, 0, initialReadChunk)
+		buf := make([]byte, initialReadChunk)
+		remaining := int(size)
+		for remaining > 0 {
+			want := min(remaining, len(buf))
+			if _, err := io.ReadFull(r, buf[:want]); err != nil {
+				return nil, 0, err
+			}
+			ct = append(ct, buf[:want]...)
+			remaining -= want
+			if remaining > 0 && len(buf) < maxReadChunk {
+				next := min(len(buf)*2, maxReadChunk)
+				buf = make([]byte, next)
+			}
+		}
 	}
 	pt, err := s.aead.Open(ct[:0], s.nonce(), ct, header[:])
 	if err != nil {
@@ -202,6 +227,13 @@ func (c *Conn) Remote() *RemoteIdentity {
 // the wire. A frame that fails any check closes the connection, and every
 // later Read returns the same error.
 func (c *Conn) Read() (code uint64, data []byte, wireSize int, err error) {
+	return c.ReadLimited(0)
+}
+
+// ReadLimited reads one frame like Read, additionally capping the payload data
+// at maxData bytes when maxData > 0 and below Config.MaxMessageSize. Frames
+// announcing more are rejected from the 4-byte header before reading payload.
+func (c *Conn) ReadLimited(maxData uint32) (code uint64, data []byte, wireSize int, err error) {
 	c.rmu.Lock()
 	defer c.rmu.Unlock()
 	if c.rerr != nil {
@@ -210,7 +242,11 @@ func (c *Conn) Read() (code uint64, data []byte, wireSize int, err error) {
 	if c.in == nil {
 		return 0, nil, 0, errNoHandshake
 	}
-	pt, size, err := c.in.readRecord(c.conn, codeSize+tagSize, codeSize+c.cfg.MaxMessageSize+tagSize)
+	limit := c.cfg.MaxMessageSize
+	if maxData > 0 && maxData < limit {
+		limit = maxData
+	}
+	pt, size, err := c.in.readRecord(c.conn, codeSize+tagSize, codeSize+limit+tagSize)
 	if err != nil {
 		c.rerr = err
 		c.conn.Close()
