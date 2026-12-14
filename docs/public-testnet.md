@@ -65,7 +65,7 @@ its hash at that height, replacing `HEIGHT` with the number:
 ```
 
 The two hashes must be the same. Your node's first block must also be this
-network's genesis, `0x55e21eefc811cd2a463619c39284ded25eec129124ce02a6326f864bcc3e03eb`:
+network's genesis, `0x7c89bbc7eaa62e1924c31cad47fa0d00228bd1c88af64a720ce7882e2783605f`:
 
 ```sh
 ~/.ghost-node/bin/geth attach --exec 'eth.getBlock(0).hash' ~/.ghost-node/data/geth.ipc
@@ -88,10 +88,10 @@ running, run `loginctl enable-linger` (some systems need
 | | |
 |---|---|
 | Chain ID and network ID | 6777972 (the internal network's 6777971 plus one) |
-| Genesis time | 1795971600, 2026-11-29 17:00:00 UTC |
+| Genesis time | 1797256800, 2026-12-14 14:00:00 UTC |
 | Genesis difficulty | 16384 (2^14), the start difficulty |
 | Genesis extra data | `ghost public test network`: a header carries no chain ID, and this keeps the first block apart from the internal network's |
-| Genesis hash | `0x55e21eefc811cd2a463619c39284ded25eec129124ce02a6326f864bcc3e03eb` |
+| Genesis hash | `0x7c89bbc7eaa62e1924c31cad47fa0d00228bd1c88af64a720ce7882e2783605f` |
 | Allocation | none: coins come only from mined rewards |
 | EVM | the Ghost EVM profile from block 0, as on the internal network |
 | Consensus constants | its own (`ghost.TestNetParams`), below |

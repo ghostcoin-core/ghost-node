@@ -37,7 +37,7 @@ import (
 // block: a change to its genesis is a new network, so it has to be made on
 // purpose, here and in TestNetGenesisHash together.
 func TestPublicTestNetGenesisHashStable(t *testing.T) {
-	want := common.HexToHash("0x55e21eefc811cd2a463619c39284ded25eec129124ce02a6326f864bcc3e03eb")
+	want := common.HexToHash("0x7c89bbc7eaa62e1924c31cad47fa0d00228bd1c88af64a720ce7882e2783605f")
 	block := core.GenesisToBlock(ghost.TestNetGenesis(), nil)
 	if block.Hash() != want {
 		t.Errorf("test network genesis hash %x, want %x", block.Hash(), want)
@@ -86,8 +86,8 @@ func TestPublicTestNetGenesis(t *testing.T) {
 	if len(g.Alloc) != 0 {
 		t.Errorf("genesis allocates %d accounts, want none", len(g.Alloc))
 	}
-	if g.Timestamp != 1_795_971_600 || ghost.TestNetTimestamp != 1_795_971_600 {
-		t.Errorf("timestamp %d, want 1795971600 (2026-11-29 17:00:00 UTC)", g.Timestamp)
+	if g.Timestamp != 1_797_256_800 || ghost.TestNetTimestamp != 1_797_256_800 {
+		t.Errorf("timestamp %d, want 1797256800 (2026-12-14 14:00:00 UTC)", g.Timestamp)
 	}
 	// A header carries no chain ID, so the extra data keeps the two first
 	// blocks apart.
