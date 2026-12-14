@@ -481,7 +481,7 @@ The bounds are node settings in `params/ghost/proofadmit.go`:
 | Constant | Value | Why |
 |---|---|---|
 | `AccountTxMaxBytes` | 131,072 | `TX_MAX_BYTES`, the pool's cap of every other account transaction |
-| `ProofTxMaxBytes` | 1,048,576 | the checker input and 130,975 bytes for the key, the signature, the selector and other calldata |
+| `ProofTxMaxBytes` | 1,572,864 | the checker input and room for the key, the signature, the selector and other calldata |
 | `ProofTxMaxHeld` | 4 | at most 4 MiB of proof-carrying transactions held, one per sender |
 | `ProofPeerBudget` | 4 per head | as the reveal pool's `PeerRevealsPerBlock` |
 | `ProofFailLimit` | 3, kept across heads | as the reveal pool's `PeerMaxFailedProofs` |
@@ -594,10 +594,10 @@ A public root is type `0x56`, `0x56 || payload`, with hash
 | 0 | 2 | version, `0x0001` |
 | 2 | 8 | chain id |
 | 10 | 2 | count, at least 1 |
-| 12 | 1,310,720 | root proof, then zeros |
-| 1,310,732 | 84 * count | the bindings, in block order |
+| 12 | 1,638,400 | root proof, then zeros |
+| 1,638,412 | 84 * count | the bindings, in block order |
 
-The envelope is 1,310,733 + 84 * count bytes. Like the reveals and the
+The envelope is 1,638,413 + 84 * count bytes. Like the reveals and the
 bundle it has no sender, nonce or signature (`types.ErrNoSender`).
 
 The node builds the root's public inputs itself, from the binding
