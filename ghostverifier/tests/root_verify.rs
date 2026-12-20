@@ -216,6 +216,10 @@ fn real_test_shape_roots_verify_through_the_c_interface() {
     // In the linked check one proof passes through both implementations.
     // Standalone Rust tests need neither Go nor an output directory.
     let out = std::env::var_os("GHOST_WRITE_ROOT_FIXTURES").map(std::path::PathBuf::from);
+    // The two proof generators have disjoint inputs. On hosted builders
+    // overlap them, then verify both and run the cross-path refusal below.
+    // A local run can keep the smaller sequential memory footprint.
+    let worker = std::env::var_os("GHOST_PARALLEL_ROOT_TEST").map(|_| std::thread::spawn(prove_public));
     let b = match &out {
         Some(dir) => rootfixture::prove_bundle_for(rootfixture::Inputs::read(&dir.join("request.bin"))),
         None => prove_bundle(),
@@ -225,7 +229,10 @@ fn real_test_shape_roots_verify_through_the_c_interface() {
         std::fs::write(dir.join("bundle_root.bin"), rootfixture::bundle_file(&b)).unwrap();
     }
     drop(b);
-    let p = prove_public();
+    let p = match worker {
+        Some(job) => job.join().expect("public proof worker failed"),
+        None => prove_public(),
+    };
     check_public(&p, &bundle_field);
     if let Some(dir) = &out {
         std::fs::write(dir.join("public_root.bin"), rootfixture::public_file(&p)).unwrap();

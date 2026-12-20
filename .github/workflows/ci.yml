@@ -75,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [consensus, core, core-sub, eth, eth-sub, cmd, p2p, rest]
+        shard: [consensus, core, core-sub, lifecycle, eth, eth-sub, cmd, p2p, install, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -136,6 +136,15 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+      # Only the linked roots test uses AVX2 and parallel generation.
+      # The release build and the default statement checks stay portable.
+      - name: Use the hosted CPU for the two independent root examples
+        if: matrix.suite == 'roots'
+        run: |
+          echo "GHOST_PARALLEL_ROOT_TEST=1" >> "$GITHUB_ENV"
+          if grep -qw avx2 /proc/cpuinfo; then
+            echo "RUSTFLAGS=-C target-feature=+avx2" >> "$GITHUB_ENV"
+          fi
       - name: Check proof fixtures across the verifier boundary
         env:
           SUITE: ${{ matrix.suite }}
