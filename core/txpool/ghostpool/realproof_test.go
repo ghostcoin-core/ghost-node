@@ -244,19 +244,11 @@ type treeRootEngine struct {
 
 func (e treeRootEngine) FinalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, st *state.StateDB, txs []*types.Transaction, uncles []*types.Header, receipts []*types.Receipt, withdrawals []*types.Withdrawal) (*types.Block, error) {
 	e.Finalize(chain, header, st, txs, uncles, withdrawals)
-	coin, err := ghosttree.Root(st, ghosttree.Coin)
+	fields, err := ghosttree.ReadHeaderFields(st, header.Number.Uint64())
 	if err != nil {
 		return nil, err
 	}
-	data, err := ghosttree.Root(st, ghosttree.Data)
-	if err != nil {
-		return nil, err
-	}
-	marker, err := ghosttree.DataMarkerRoot(st)
-	if err != nil {
-		return nil, err
-	}
-	header.CoinTreeRoot, header.DataTreeRoot, header.DataMarkerRoot = &coin, &data, &marker
+	fields.SetOn(header)
 	header.Root = st.IntermediateRoot(true)
 	return types.NewBlock(header, txs, uncles, receipts, trie.NewStackTrie(nil)), nil
 }

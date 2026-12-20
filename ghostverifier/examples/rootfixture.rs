@@ -2,7 +2,7 @@
 //! (core/ghostpriv/verifier_cgo_root_test.go) into a folder, made fresh at
 //! test time and never committed:
 //!
-//!     cargo run --release --locked --manifest-path ghostverifier/Cargo.toml --example rootfixture -- /tmp/ghost-root-fixture
+//!     bash build/check-verifier-fixtures.sh roots
 //!
 //! `bundle_root.bin` is a bundle of one version 2 ordinary reveal: the bundle
 //! root key (124 bytes), the chain parameters (42), the spent coin's
@@ -23,10 +23,9 @@
 //! keys are test keys, for tests only, and never a node's production key.
 //! The secrets, salts and zero-knowledge randomness are fixed.
 //!
-//! The chain constants are those of the node's test chain: the internal
-//! network's chain id, the genesis hash of `newFixture(t, 5*GasPriv, nil)` in
-//! core/ghostpriv and the window fee of an ordinary reveal in its block 2. The
-//! Go test names the values it expects when they differ.
+//! TestRootFixtureInputs sends the network, genesis, fee and parent coin root
+//! from the signed commit on the Go test chain. Compare with fixed expectations
+//! before proving. Standalone Rust tests use the same frozen example.
 //!
 //! tests/root_verify.rs includes this file as a module.
 
@@ -43,7 +42,7 @@ use ghost_proofs::*;
 pub const CHAIN_ID: u64 = 6_777_971;
 
 /// The genesis hash of the node test chain, the reveal's domain.
-pub const GENESIS_HEX: &str = "731893ce144ca68ec6a45beb6a17ce3694acd853a4b4907777727661452cacec";
+pub const GENESIS_HEX: &str = "b6846d5b148e478af7802fbb5030785ce2522b61a4fe392428235c040adc1df4";
 
 /// The value of the spent coin, one GHOST in wei.
 pub const COIN_VALUE: u128 = 1_000_000_000_000_000_000;
@@ -52,7 +51,7 @@ pub const COIN_VALUE: u128 = 1_000_000_000_000_000_000;
 pub const OUT: u128 = 500_000_000_000_000_000;
 
 /// The window fee of an ordinary reveal in block 2 of the node test chain.
-pub const FEE: u128 = 26_448_916_578_669_104;
+pub const FEE: u128 = 32_937_268_942_836_272;
 
 /// The recipient of the reveal.
 pub const RECIPIENT: [u8; 20] = [0x11; 20];
@@ -95,12 +94,46 @@ pub fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// The chain parameters of the node test chain for a version 2 reveal.
-pub fn chain_params() -> ChainParams {
-    ChainParams {
-        chain_id: CHAIN_ID.to_be_bytes(),
-        version: PROTOCOL_VERSION_2,
-        domain: unhex(GENESIS_HEX).try_into().expect("32-byte genesis hash"),
+/// The Go test request and the independent expectation for the Rust test.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Inputs {
+    chain_id: [u8; 8],
+    domain: [u8; 32],
+    pub fee: [u8; 32],
+    pub root: [u8; 32],
+}
+
+impl Inputs {
+    fn expected() -> Self {
+        Self {
+            chain_id: CHAIN_ID.to_be_bytes(),
+            domain: unhex(GENESIS_HEX).try_into().unwrap(),
+            fee: amount_word(FEE),
+            root: unhex("c57e0837173274f96706e0f5336c990a544ea65916b11662f8a9e2e642e8474b")
+                .try_into()
+                .unwrap(),
+        }
+    }
+
+    pub fn params(&self) -> ChainParams {
+        ChainParams {
+            chain_id: self.chain_id,
+            version: PROTOCOL_VERSION_2,
+            domain: self.domain,
+        }
+    }
+
+    pub fn read(path: &Path) -> Self {
+        let bytes = fs::read(path).expect("read the node test request");
+        assert_eq!(bytes.len(), 104, "node test request length");
+        let inputs = Self {
+            chain_id: bytes[..8].try_into().unwrap(),
+            domain: bytes[8..40].try_into().unwrap(),
+            fee: bytes[40..72].try_into().unwrap(),
+            root: bytes[72..].try_into().unwrap(),
+        };
+        assert_eq!(inputs, Self::expected(), "test chain differs from the frozen fixture");
+        inputs
     }
 }
 
@@ -116,7 +149,7 @@ pub fn public_binding() -> layers::Binding {
 
 /// The authentication path of position 0 of a coin tree whose other leaves
 /// are empty.
-fn empty_path() -> [[u8; 32]; TREE_DEPTH] {
+pub fn empty_path() -> [[u8; 32]; TREE_DEPTH] {
     let mut path = [[0u8; 32]; TREE_DEPTH];
     let mut empty = empty_leaf();
     for (level, sibling) in path.iter_mut().enumerate() {
@@ -149,7 +182,12 @@ pub struct BundleRoot {
 /// COIN_VALUE at position 0, paying OUT to RECIPIENT and FEE, through a batch,
 /// a root and a shrink.
 pub fn prove_bundle() -> BundleRoot {
-    let params = chain_params();
+    prove_bundle_for(Inputs::expected())
+}
+
+pub fn prove_bundle_for(inputs: Inputs) -> BundleRoot {
+    let params = inputs.params();
+    let fee = amount_value(&inputs.fee).expect("valid amount");
     let shape = ScaleShape {
         num_queries: TEST.num_queries,
         digest_elems: 9,
@@ -170,13 +208,17 @@ pub fn prove_bundle() -> BundleRoot {
         r: [0x26; 32],
         b: [0x27; 32],
         salt: [0x28; SALT_BYTES],
-        v: amount_word(COIN_VALUE - OUT - FEE),
+        v: amount_word(COIN_VALUE - OUT - fee),
     };
+    assert_eq!(
+        inputs.root,
+        merkle_root(Tree::Coin, &leaf, opening.position, &opening.path)
+    );
     let request = CoinRevealV2Request {
-        root: merkle_root(Tree::Coin, &leaf, opening.position, &opening.path),
+        root: inputs.root,
         recipient: RECIPIENT,
         out: amount_word(OUT),
-        fee: amount_word(FEE),
+        fee: inputs.fee,
         remainder_note: [0x33; NOTE_V3_BYTES],
         remainder_tag: [0x5a; REMAINDER_TAG_BYTES],
     };
@@ -324,16 +366,20 @@ fn write(dir: &Path, name: &str, bytes: &[u8]) {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() != 2 {
-        eprintln!("usage: rootfixture <folder>");
-        process::exit(2);
-    }
-    let dir = Path::new(&args[1]);
+    let (inputs, destination) = match args.as_slice() {
+        [_, dir] => (Inputs::expected(), dir),
+        [_, request, dir] => (Inputs::read(Path::new(request)), dir),
+        _ => {
+            eprintln!("usage: rootfixture [node-request] <folder>");
+            process::exit(2);
+        }
+    };
+    let dir = Path::new(destination);
     if let Err(err) = fs::create_dir_all(dir) {
         eprintln!("create {}: {err}", dir.display());
         process::exit(1);
     }
-    let bundle = prove_bundle();
+    let bundle = prove_bundle_for(inputs);
     println!("bundle root: shrink proof of {} bytes", bundle.shrink.len());
     write(dir, "bundle_root.bin", &bundle_file(&bundle));
     let public = prove_public();

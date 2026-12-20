@@ -213,11 +213,23 @@ fn check_public(p: &PublicRoot, bundle_field: &[u8]) {
 /// functions of the linked library, and nothing else does.
 #[test]
 fn real_test_shape_roots_verify_through_the_c_interface() {
-    let b = prove_bundle();
+    // In the linked check one proof passes through both implementations.
+    // Standalone Rust tests need neither Go nor an output directory.
+    let out = std::env::var_os("GHOST_WRITE_ROOT_FIXTURES").map(std::path::PathBuf::from);
+    let b = match &out {
+        Some(dir) => rootfixture::prove_bundle_for(rootfixture::Inputs::read(&dir.join("request.bin"))),
+        None => prove_bundle(),
+    };
     let bundle_field = check_bundle(&b);
+    if let Some(dir) = &out {
+        std::fs::write(dir.join("bundle_root.bin"), rootfixture::bundle_file(&b)).unwrap();
+    }
     drop(b);
     let p = prove_public();
     check_public(&p, &bundle_field);
+    if let Some(dir) = &out {
+        std::fs::write(dir.join("public_root.bin"), rootfixture::public_file(&p)).unwrap();
+    }
 }
 
 /// Bad arguments are refused before any verification: null pointers, a key

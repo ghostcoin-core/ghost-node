@@ -121,9 +121,29 @@ jobs:
           PART: ${{ matrix.part }}
         run: bash build/ci-gate.sh fixtures "$PART"
 
+  verifier-fixtures:
+    name: verifier (${{ matrix.suite }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [roots, statements, holding]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Check proof fixtures across the verifier boundary
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: bash build/check-verifier-fixtures.sh "$SUITE"
+
   fixtures:
     name: fixtures
-    needs: fixtures-part
+    needs: [fixtures-part, verifier-fixtures]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -131,7 +151,8 @@ jobs:
       - name: Every part passed
         env:
           RESULT: ${{ needs.fixtures-part.result }}
-        run: test "$RESULT" = success
+          VERIFIER: ${{ needs.verifier-fixtures.result }}
+        run: test "$RESULT" = success && test "$VERIFIER" = success
 
   reproducible-target:
     name: reproducible (${{ matrix.target }})

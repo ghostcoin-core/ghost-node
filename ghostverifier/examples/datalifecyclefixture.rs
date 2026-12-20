@@ -134,8 +134,8 @@ fn append_proof(file: &mut Vec<u8>, proof: &[u8]) {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() != 3 {
-        eprintln!("usage: datalifecyclefixture <request file> <output file>");
+    if !matches!(args.len(), 3 | 4) {
+        eprintln!("usage: datalifecyclefixture <request file> <output file> [alternative release file]");
         process::exit(2);
     }
     let (input, out) = (&args[1], &args[2]);
@@ -214,6 +214,18 @@ fn main() {
             .expect("honest revoke proof");
     assert_eq!(revoke.marker, b.marker());
     assert_eq!(verify_salted_data_reveal(&params, &revoke, &revoke_proof), Ok(()));
+
+    // Optional competing use of B on a separate branch. The original
+    // lifecycle file must remain byte-identical with this option enabled.
+    if let Some(file) = args.get(3) {
+        let (other, proof) = prove_salted_data_reveal(&params, &b.opening(1, path_b), &reveal_request, [0x6d; 32])
+            .expect("honest release of B");
+        assert_eq!(verify_salted_data_reveal(&params, &other, &proof), Ok(()));
+        assert_eq!(other.marker, revoke.marker);
+        let mut bytes = data_reveal_to_bytes(&other).to_vec();
+        bytes.extend_from_slice(proof.as_bytes());
+        fs::write(file, bytes).expect("write the alternative release");
+    }
 
     // After block 3 the marker-set root holds both markers. The proof of
     // holding made before is refused against it, and the honest prover has
