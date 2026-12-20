@@ -37,7 +37,7 @@ self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(git rev-parse --show-toplevel)"
 
 mod=github.com/ethereum/go-ethereum
-unit_shards=(consensus core core-sub eth eth-sub cmd p2p rest)
+unit_shards=(consensus core core-sub lifecycle eth eth-sub cmd p2p install rest)
 fixture_parts=(state blockchain other)
 # The submodules the fixture tests read.
 fixture_submodules=(tests/testdata tests/evm-benchmarks)
@@ -58,12 +58,14 @@ in_shard() {
 	case "$shard" in
 	consensus) [[ $pkg == "$mod/consensus" || $pkg == "$mod/consensus/"* ]] ;;
 	core) [[ $pkg == "$mod/core" ]] ;;
-	core-sub) [[ $pkg == "$mod/core/"* ]] ;;
+	core-sub) [[ $pkg == "$mod/core/"* && $pkg != "$mod/core/ghostpriv/lifecycle" ]] ;;
+	lifecycle) [[ $pkg == "$mod/core/ghostpriv/lifecycle" ]] ;;
 	eth) [[ $pkg == "$mod/eth" || $pkg == "$mod/eth/fetcher" ]] ;;
 	eth-sub) [[ $pkg == "$mod/eth/"* && $pkg != "$mod/eth/fetcher" ]] ;;
 	cmd) [[ $pkg == "$mod/cmd" || $pkg == "$mod/cmd/"* ]] ;;
 	p2p) [[ $pkg == "$mod/p2p" || $pkg == "$mod/p2p/"* ]] ;;
-	rest) ! [[ $pkg =~ ^$mod/(consensus|core|eth|cmd|p2p)(/|$) ]] ;;
+	install) [[ $pkg == "$mod/install" ]] ;;
+	rest) [[ $pkg != "$mod/install" && ! $pkg =~ ^$mod/(consensus|core|eth|cmd|p2p)(/|$) ]] ;;
 	*) return 2 ;;
 	esac
 }
