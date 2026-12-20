@@ -19,6 +19,7 @@
 package ghostpriv_test
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -35,7 +36,7 @@ import (
 
 // rootFixtureEnv names the folder the root fixture generator wrote:
 //
-//	cargo run --release --locked --manifest-path ghostverifier/Cargo.toml --example rootfixture -- DIR
+//	bash build/check-verifier-fixtures.sh roots
 //
 // The tests of the linked root verifiers fail without it: the real root
 // proofs are made at test time, never committed.
@@ -77,7 +78,7 @@ func readRootFixture(t *testing.T, name string, head int) []byte {
 	t.Helper()
 	dir := os.Getenv(rootFixtureEnv)
 	if dir == "" {
-		t.Fatalf("%s is not set: run `cargo run --release --locked --manifest-path ghostverifier/Cargo.toml --example rootfixture -- DIR` and set it to DIR", rootFixtureEnv)
+		t.Fatalf("%s is not set: run `bash build/check-verifier-fixtures.sh roots`", rootFixtureEnv)
 	}
 	b, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
@@ -148,6 +149,57 @@ func flipped(b []byte, at int) []byte {
 	c := common.CopyBytes(b)
 	c[at] ^= 1
 	return c
+}
+
+// The two fixed plain openings in the Rust fixture, before and after payment.
+func fixtureOpening(first byte, value *uint256.Int) (coin, common.Hash) {
+	fill := func(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
+	r, b := fill(first+1), fill(first+2)
+	salt := bytes.Repeat([]byte{first + 3}, ghostpriv.SaltSize)
+	fingerprint := ghosttree.K("ghost/coin-fingerprint/v2", fill(first), r, b, salt, ghostpriv.CoinV2[:], fill(0), fill(0))
+	return coin{f: fingerprint, value: value, note: testNote(1)}, ghosttree.K("ghost/coin-marker/v2", r, b, salt)
+}
+
+// The public salt in the signed payload must match the salt inside F.
+// The commitment alone cannot check this because it takes F as an input.
+func fixtureCommit(f *fixture, c coin) *types.Transaction {
+	f.t.Helper()
+	salt := bytes.Repeat([]byte{0x24}, ghostpriv.SaltSize)
+	tx := f.commitTxWithSalt(keyA, 0, c, salt)
+	parsed, err := ghostpriv.ParseCommit(tx.Data(), tx.Value())
+	if err != nil || parsed.Salt == nil || !bytes.Equal(parsed.Salt[:], salt) || parsed.Commitment() != c.commitment() {
+		f.t.Fatalf("signed commit does not match the fixture opening (%v)", err)
+	}
+	return tx
+}
+
+// TestRootFixtureInputs builds the real block-one commit before asking the
+// test prover for a bundle. The fixed opening is shared with rootfixture.rs.
+// The file contains chain ID, genesis hash, fee and parent coin root in
+// big-endian fields of 8, 32, 32 and 32 bytes.
+func TestRootFixtureInputs(t *testing.T) {
+	f := newFixture(t, 5*ghostpriv.GasPriv, nil)
+	c, _ := fixtureOpening(0x21, uint256.MustFromBig(oneGhost))
+	req := binary.BigEndian.AppendUint64(nil, f.chainID)
+	req = append(req, f.genesis.Hash().Bytes()...)
+	f.generate(2, func(i int, g *core.BlockGen) {
+		switch i {
+		case 0:
+			g.AddTx(fixtureCommit(f, c))
+		case 1:
+			fee := genWindowFee(t, g).Total.Bytes32()
+			req = append(req, fee[:]...)
+			req = append(req, genParentRoot(g).Bytes()...)
+		}
+	})
+	if len(req) != 104 {
+		t.Fatal("missing fixture inputs")
+	}
+	if path := os.Getenv("GHOST_ROOT_FIXTURE_REQUEST"); path != "" {
+		if err := os.WriteFile(path, req, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // TestLinkedRootKeys checks that the linked root verifier takes only a key of
@@ -309,7 +361,7 @@ func TestLinkedRootBundleBlock(t *testing.T) {
 
 	f := newFixture(t, 5*ghostpriv.GasPriv, nil)
 	if b.chainID != f.chainID || b.genesis != f.genesis.Hash() {
-		t.Fatalf("the fixture is for chain %d, genesis %x; the test chain is chain %d, genesis %x: set CHAIN_ID and GENESIS_HEX in ghostverifier/examples/rootfixture.rs",
+		t.Fatalf("the fixture is for chain %d, genesis %x; the test chain is chain %d, genesis %x",
 			b.chainID, b.genesis, f.chainID, f.genesis.Hash())
 	}
 	c := coin{f: b.f, value: b.value, note: testNote(1)}
@@ -323,13 +375,13 @@ func TestLinkedRootBundleBlock(t *testing.T) {
 		blocks, _ := f.generate(2, func(i int, g *core.BlockGen) {
 			switch i {
 			case 0:
-				g.AddTx(f.commitTx(keyA, 0, c))
+				g.AddTx(fixtureCommit(f, c))
 			case 1:
 				if root := genParentRoot(g); root != b.reveal.Root {
 					t.Fatalf("block 1's coin root %x is not the fixture reveal's %x", root, b.reveal.Root)
 				}
 				if fee := genWindowFee(t, g); !fee.Total.Eq(b.reveal.Fee) {
-					t.Fatalf("the fixture reveal pays %v, the window fee of block 2 is %v: set FEE in ghostverifier/examples/rootfixture.rs", b.reveal.Fee, fee.Total)
+					t.Fatalf("the fixture reveal pays %v, the window fee of block 2 is %v", b.reveal.Fee, fee.Total)
 				}
 				g.SetCoinbase(bundleMiner)
 				if checked {
@@ -355,6 +407,38 @@ func TestLinkedRootBundleBlock(t *testing.T) {
 	}
 	if !ghosttree.IsSpent(st, ghosttree.Coin, b.reveal.Marker) || !st.GetBalance(b.reveal.Recipient).Eq(b.reveal.Out) {
 		t.Fatal("the real bundle was not applied")
+	}
+
+	// Check the state against the two known openings, independently of the
+	// bundled statement. The marker and lookup index must name the same
+	// appended leaf. The old coin is at position zero, its change at one.
+	input, marker := fixtureOpening(0x21, uint256.MustFromBig(oneGhost))
+	paid := uint256.NewInt(500_000_000_000_000_000)
+	debit := new(uint256.Int).Add(paid, b.reveal.Fee)
+	change, nextMarker := fixtureOpening(0x25, new(uint256.Int).Sub(input.value, debit))
+	in, out := ghostpriv.Totals(st)
+	if !in.Eq(input.value) || !out.Eq(debit) || !b.reveal.Out.Eq(paid) ||
+		b.reveal.Recipient != common.BytesToAddress(bytes.Repeat([]byte{0x11}, 20)) {
+		t.Fatal("incorrect payment or hidden value totals")
+	}
+	if marker != b.reveal.Marker || !ghosttree.IsSpent(st, ghosttree.Coin, marker) ||
+		ghosttree.IsSpent(st, ghosttree.Coin, nextMarker) || ghosttree.CoinMarkerSetCount(st) != 2 {
+		t.Fatal("expected only the original opening to be spent")
+	}
+	header := blocks[1].Header()
+	proof, err := ghosttree.CoinMarkerWitness(st, 1)
+	if err != nil || header.CoinMarkerRoot == nil || !ghosttree.VerifyCoinMarker(*header.CoinMarkerRoot, marker, 1, proof) {
+		t.Fatalf("missing spent marker pointing at the new coin at position one (%v)", err)
+	}
+	lookup, err := ghosttree.LookupMembershipWitness(st, ghosttree.Coin, 1)
+	if err != nil || header.CoinLookupRoot == nil ||
+		!ghosttree.VerifyLookupMembership(ghosttree.Coin, *header.CoinLookupRoot, b.reveal.RemainderTag, 1, lookup) {
+		t.Fatalf("missing lookup entry for the new coin (%v)", err)
+	}
+	page := ghosttree.PageRoot(ghosttree.Coin, []common.Hash{input.commitment(), change.commitment()})
+	wantRoot := ghosttree.RootFromPageRoots(ghosttree.Coin, []common.Hash{page})
+	if change.commitment() != b.reveal.Remainder || header.CoinTreeRoot == nil || *header.CoinTreeRoot != wantRoot {
+		t.Fatal("the retained remainder does not open to the unspent balance")
 	}
 
 	insertBad := func(name string, blocks []*types.Block, want error) {

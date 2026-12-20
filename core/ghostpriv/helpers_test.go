@@ -83,19 +83,11 @@ func (e *testEngine) Finalize(chain consensus.ChainHeaderReader, header *types.H
 
 func (e *testEngine) FinalizeAndAssemble(chain consensus.ChainHeaderReader, header *types.Header, st *state.StateDB, txs []*types.Transaction, uncles []*types.Header, receipts []*types.Receipt, withdrawals []*types.Withdrawal) (*types.Block, error) {
 	e.Finalize(chain, header, st, txs, uncles, withdrawals)
-	coin, err := ghosttree.Root(st, ghosttree.Coin)
+	fields, err := ghosttree.ReadHeaderFields(st, header.Number.Uint64())
 	if err != nil {
 		return nil, err
 	}
-	data, err := ghosttree.Root(st, ghosttree.Data)
-	if err != nil {
-		return nil, err
-	}
-	marker, err := ghosttree.DataMarkerRoot(st)
-	if err != nil {
-		return nil, err
-	}
-	header.CoinTreeRoot, header.DataTreeRoot, header.DataMarkerRoot = &coin, &data, &marker
+	fields.SetOn(header)
 	header.Root = st.IntermediateRoot(true)
 	return types.NewBlock(header, txs, nil, receipts, trie.NewStackTrie(nil)), nil
 }
@@ -229,8 +221,12 @@ func testMarker(name string) common.Hash {
 // commitTx is a commit of c from key, an account transaction to the commit
 // entry address.
 func (f *fixture) commitTx(key *mldsa44.PrivateKey, nonce uint64, c coin) *types.Transaction {
+	return f.commitTxWithSalt(key, nonce, c, make([]byte, ghostpriv.SaltSize))
+}
+
+func (f *fixture) commitTxWithSalt(key *mldsa44.PrivateKey, nonce uint64, c coin, salt []byte) *types.Transaction {
 	f.t.Helper()
-	data, err := ghostpriv.SaltedCommitData(c.f, make([]byte, ghostpriv.SaltSize), c.note)
+	data, err := ghostpriv.SaltedCommitData(c.f, salt, c.note)
 	if err != nil {
 		f.t.Fatal(err)
 	}

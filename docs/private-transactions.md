@@ -543,9 +543,42 @@ failing closed, and never falls back to the stub. The tests use test-shape keys 
 proofs made at test time by `ghostverifier/examples/rootfixture.rs`, never
 committed: a bundle of one version 2 reveal, whose block imports on a test
 chain that commits its coin, and a public root over one ML-DSA-44
-known-answer signature (`core/ghostpriv/verifier_cgo_root_test.go`, run with
-`GHOST_ROOT_FIXTURE_DIR` set to the generator's folder; it fails without
-it).
+known-answer signature (`core/ghostpriv/verifier_cgo_root_test.go`).
+
+Run the same checks as the verifier jobs from the repository root.
+
+```sh
+bash build/check-verifier-fixtures.sh roots
+bash build/check-verifier-fixtures.sh statements
+bash build/check-verifier-fixtures.sh holding
+```
+
+The roots check signs and applies the test commit in Go. It passes the chain
+ID, genesis hash, block-two fee and parent coin root to the Rust test. Rust
+checks these against the frozen example and computes the root again from the
+opening. The same proof bytes then pass through the C interface and the node's
+linked tests. The latter require a successful block import, payment and spent
+marker. Any change in the example requires a separate review of the expected
+values. The test keys and small proof shapes exercise integration only.
+
+The statements check uses the default library and release verifier. It
+executes a private claim, a partial payment and a full payment on separate
+branches from one signed commit. After each use, all three uses are refused
+without another state change. Both positive remainders are opened and spent
+on their own branches. A longer branch replaces the full payment. These
+examples use fixed test openings and notes. They check execution and the
+committed value of the change. They make no claim about recovery of notes.
+
+The holding check regenerates the saved data lifecycle bytes. The proof of
+holding leaves the second item available. A release and a revocation then
+compete for that item. Each is accepted first on its own branch and blocks
+the other in the pool and in execution. The old holding proof is refused
+against the new marker root. Choosing an authentic current root remains the
+verifier's responsibility. The holding prover builds in a separate directory.
+The node links the default library in all three checks.
+
+All chains in these tests are isolated and use simulated block seals.
+No proof of work, network propagation or finality is tested.
 
 The stub verifier has both interfaces too: it accepts exactly a root proof
 field whose first 32 bytes are `K("ghost/test-proof/v1", root binding)` and

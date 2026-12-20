@@ -455,3 +455,93 @@ func (d *realData) requireSpend(number uint64, tx *types.Transaction, r *ghostpr
 		t.Errorf("block %d: total out %v, want %d reserves", number, out, number-1)
 	}
 }
+
+// TestRealProofDataAlternatives spends the same second commitment on two
+// independent branches, starting with the same signed commits and release
+// of the first item. Either purpose wins alone. Holding never consumes B.
+func TestRealProofDataAlternatives(t *testing.T) {
+	path := os.Getenv("GHOST_ALTERNATIVE_RELEASE")
+	if path == "" {
+		t.Skip("run bash build/check-verifier-fixtures.sh holding")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) <= realDataStatementBytes || len(raw) > realDataStatementBytes+ghostpriv.ProofSize {
+		t.Fatalf("invalid release fixture of %d bytes (%v)", len(raw), err)
+	}
+	d := newRealData(t)
+	release := realDataReveal(t, d.revoke.ChainID, raw[:realDataStatementBytes], ghostpriv.PurposeReveal)
+	release.Proof = raw[realDataStatementBytes:]
+	// Independent marker of B in the frozen example.
+	fill := func(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
+	salt := bytes.Repeat([]byte{0x44}, ghostpriv.SaltSize)
+	want := ghosttree.K("ghost/data-marker/v2", fill(0x42), fill(0x43), salt)
+	wantF := ghosttree.K("ghost/data-fingerprint/v2", fill(0x41), fill(0x42), fill(0x43), salt,
+		ghostpriv.DataV2[:], d.hold.Cf[:], fill(0))
+	if release.Marker != want || d.fB != wantF || !bytes.Equal(d.saltB, salt) {
+		t.Fatal("release and commitment must open the same B")
+	}
+	if release.Root != d.revoke.Root || release.Marker != d.revoke.Marker || release.Verifier != realReveal ||
+		release.Cf != d.hold.Cf || !release.Fee.Eq(d.revoke.Fee) || release.Marker == d.reveal.Marker {
+		t.Fatal("expected a competing release of the held item")
+	}
+	var parent common.Hash
+	for _, tc := range []struct {
+		winner, loser *ghostpriv.DataReveal
+		purpose       byte
+	}{
+		{release, d.revoke, ghostpriv.PurposeReveal},
+		{d.revoke, release, ghostpriv.PurposeRevoke},
+	} {
+		chain, err := core.NewBlockChain(rawdb.NewMemoryDatabase(), nil, d.gspec, nil, treeRootEngine{ethash.NewFaker()}, vm.Config{}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(chain.Stop)
+		tx := d.dataTx(tc.winner)
+		d.chain, d.blocks = chain, d.makeBlocks([]*types.Transaction{d.dataTx(d.reveal)}, []*types.Transaction{tx})
+		d.insert(1)
+		d.insert(2)
+		previous := d.header(2)
+		if parent != (common.Hash{}) && parent != previous.Hash() {
+			t.Fatal("the two outcomes do not share a signed history")
+		}
+		parent = previous.Hash()
+		if err := ghostpriv.VerifyHold(d.holdAt(1, 2), d.holdProof); err != nil {
+			t.Fatalf("holding before use failed (%v)", err)
+		}
+		st, err := chain.State()
+		if err != nil || ghosttree.IsSpent(st, ghosttree.Data, release.Marker) {
+			t.Fatalf("expected B to remain unspent after holding (%v)", err)
+		}
+		witness, err := ghosttree.MarkerAbsenceWitness(st, release.Marker)
+		if err != nil || !ghosttree.VerifyMarkerAbsence(*previous.DataMarkerRoot, release.Marker, witness) {
+			t.Fatalf("missing pre-use absence witness (%v)", err)
+		}
+		d.insert(3)
+		d.requireSpend(3, tx, tc.winner, tc.purpose)
+		current := d.header(3)
+		if *current.DataMarkerRoot != d.markersAfter || ghosttree.VerifyMarkerAbsence(*current.DataMarkerRoot, release.Marker, witness) {
+			t.Fatal("the selected branch retained the old absence witness")
+		}
+		requireErr(t, ghostpriv.VerifyHold(d.holdAt(1, 3), d.holdProof), ghostpriv.ErrProofRejected, "holding at the new marker root")
+		p := d.newPool()
+		requireErr(t, p.Add([]*types.Transaction{d.dataTx(tc.loser)}, true, true)[0], ghostpriv.ErrDataRevealMarker, "other purpose after use")
+		// Check execution as well as pool admission.
+		env := &ghostpriv.BlockEnv{Header: p.nextHeader(current), Chain: chain, ChainID: d.gspec.Config.GetChainID(), Genesis: d.genesis.Hash()}
+		st, err = chain.State()
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := tc.loser.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireErr(t, ghostpriv.ApplyDataReveal(st, env, nil, encoded), ghostpriv.ErrDataRevealMarker, "other purpose in the next block")
+		if st.IntermediateRoot(true) != current.Root || len(st.Logs()) != 0 {
+			t.Fatal("refused action changed retained state or emitted a receipt")
+		}
+		if len(p.PendingReveals()) != 0 || chain.CurrentBlock().Hash() != current.Hash() {
+			t.Fatal("the competing use entered the pool or moved the head")
+		}
+	}
+}
