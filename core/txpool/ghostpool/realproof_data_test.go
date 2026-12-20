@@ -32,6 +32,7 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/ghostpriv"
+	"github.com/ethereum/go-ethereum/core/ghostpriv/ghostprivtest"
 	"github.com/ethereum/go-ethereum/core/ghosttree"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/txpool"
@@ -517,6 +518,11 @@ func TestRealProofDataAlternatives(t *testing.T) {
 		if err != nil || !ghosttree.VerifyMarkerAbsence(*previous.DataMarkerRoot, release.Marker, witness) {
 			t.Fatalf("missing pre-use absence witness (%v)", err)
 		}
+
+		revealEnv := &ghostpriv.BlockEnv{Header: d.blocks[2].Header(), Chain: chain, ChainID: d.gspec.Config.GetChainID(), Genesis: d.genesis.Hash()}
+		ghostprivtest.CheckRevealRollback(t, st, ghosttree.Data, release.Marker, func(state ghostpriv.StateDB) error {
+			return ghostpriv.ApplyDataReveal(state, revealEnv, ghostpriv.ActiveVerifier(), tx.GhostDataRevealEnvelope())
+		})
 		d.insert(3)
 		d.requireSpend(3, tx, tc.winner, tc.purpose)
 		current := d.header(3)
