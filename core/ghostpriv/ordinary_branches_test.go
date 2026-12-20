@@ -28,6 +28,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/ghostpriv"
+	"github.com/ethereum/go-ethereum/core/ghostpriv/ghostprivtest"
 	"github.com/ethereum/go-ethereum/core/ghosttree"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/holiman/uint256"
@@ -109,6 +110,12 @@ func TestRealProofOrdinaryAlternatives(t *testing.T) {
 		branches[tc.name] = blocks
 		chain := f.newChain()
 		f.insert(chain, blocks[:2])
+		firstEnv, starting := nextEnv(t, chain, blocks[0].Header(), bundleMiner)
+		raw := envelope(t, first)
+		ghostprivtest.CheckRevealRollback(t, starting, ghosttree.Coin, marker, func(state ghostpriv.StateDB) error {
+			return ghostpriv.ApplyReveal(state, firstEnv, ghostpriv.ActiveVerifier(), raw)
+		})
+
 		committed, err := ghostpriv.HistoryRecords(chain.GetReceiptsByHash(blocks[0].Hash()))
 		if err != nil || len(committed) != 1 || committed[0].Kind != ghosttree.Coin ||
 			committed[0].Leaf != coinIn.commitment() || committed[0].Salt == nil ||
