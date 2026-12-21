@@ -20,6 +20,7 @@ package ghostpriv_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -116,16 +117,45 @@ func TestRealProofOrdinaryAlternatives(t *testing.T) {
 			return ghostpriv.ApplyReveal(state, firstEnv, ghostpriv.ActiveVerifier(), raw)
 		})
 
-		committed, err := ghostpriv.HistoryRecords(chain.GetReceiptsByHash(blocks[0].Hash()))
+		at := func(block *types.Block) *types.Receipt {
+			t.Helper()
+			return ghostprivtest.ReceiptAt(t, block, chain.GetReceiptsByHash(block.Hash()), 0)
+		}
+		committed, err := ghostpriv.HistoryRecords(types.Receipts{at(blocks[0])})
 		if err != nil || len(committed) != 1 || committed[0].Kind != ghosttree.Coin ||
 			committed[0].Leaf != coinIn.commitment() || committed[0].Salt == nil ||
 			!bytes.Equal(committed[0].Salt[:], bytes.Repeat([]byte{0x24}, ghostpriv.SaltSize)) {
 			t.Fatalf("%s commit receipt lost the opening (%v)", tc.name, err)
 		}
-		records, err := ghostpriv.HistoryRecords(chain.GetReceiptsByHash(blocks[1].Hash()))
-		if err != nil || len(records) != 2 || records[0].Kind != ghosttree.Coin || records[0].Position != 1 ||
+		checkPayment := func(block *types.Block, want *ghostpriv.Reveal, pos uint32) []ghosttree.Record {
+			t.Helper()
+			receipt := at(block)
+			if len(receipt.Logs) != 1 {
+				t.Fatal("expected one included payment")
+			}
+			log := receipt.Logs[0]
+			data := binary.BigEndian.AppendUint32(nil, 0)
+			data = binary.BigEndian.AppendUint32(data, pos)
+			data = append(data, want.Remainder[:]...)
+			data = append(data, want.Note[:]...)
+			data = append(data, want.Recipient[:]...)
+			value := want.Out.Bytes32()
+			data = append(data, value[:]...)
+			if log.Address != ghosttree.TreeAccount(ghosttree.Coin) || len(log.Topics) != 2 ||
+				log.Topics[0] != ghosttree.K(ghostpriv.TagRevealReceipt) || log.Topics[1] != want.Marker ||
+				!bytes.Equal(log.Data, data) {
+				t.Fatalf("%s receipt and payment differ at %d", tc.name, pos)
+			}
+			got, err := ghostpriv.HistoryRecords(types.Receipts{receipt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		records := checkPayment(blocks[1], first, 1)
+		if len(records) != 2 || records[0].Kind != ghosttree.Coin || records[0].Position != 1 ||
 			records[0].Leaf != change.commitment() || records[1].Kind != ghosttree.CoinMarkers || records[1].Leaf != marker {
-			t.Fatalf("%s receipt lost the change or marker (%v)", tc.name, err)
+			t.Fatalf("%s receipt lost the change or marker", tc.name)
 		}
 		env, st := nextEnv(t, chain, blocks[1].Header(), bundleMiner)
 		hidden, err := ghostpriv.Hidden(st)
@@ -152,6 +182,11 @@ func TestRealProofOrdinaryAlternatives(t *testing.T) {
 			t.Fatalf("%s second spend did not use the new coin root", tc.name)
 		}
 		f.insert(chain, blocks[2:])
+		spent := checkPayment(blocks[2], second, 2)
+		if len(spent) != 2 || spent[0].Position != 2 || spent[0].Leaf != second.Remainder ||
+			spent[1].Kind != ghosttree.CoinMarkers || spent[1].Leaf != nextMarker {
+			t.Fatalf("%s change receipt mismatch", tc.name)
+		}
 		end, err := chain.State()
 		if err != nil {
 			t.Fatal(err)
