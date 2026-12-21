@@ -81,13 +81,13 @@ func (r *RandomX) Seal(chain consensus.ChainHeaderReader, block *types.Block, re
 		}()
 		return nil
 	}
-	entry, err := r.caches.acquire(key)
+	entry, err := r.caches.acquireLease(key)
 	if err != nil {
 		return err
 	}
 	var seed [8]byte
 	if _, err := crand.Read(seed[:]); err != nil {
-		r.caches.release(entry)
+		r.caches.releaseLease(entry)
 		return err
 	}
 	var (
@@ -105,7 +105,7 @@ func (r *RandomX) Seal(chain consensus.ChainHeaderReader, block *types.Block, re
 		}(i, start+uint64(i)<<56)
 	}
 	go func() {
-		defer r.caches.release(entry)
+		defer r.caches.releaseLease(entry)
 		select {
 		case <-stop:
 			close(abort)

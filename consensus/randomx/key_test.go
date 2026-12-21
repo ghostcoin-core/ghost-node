@@ -97,7 +97,7 @@ func branch(parent *types.Header, n int, tag string) []*types.Header {
 
 // TestKeyLookupOnSideBranch checks that the key of a block on a side branch
 // is that branch's own block at the seed height, found by parent hashes and
-// never by number, and that results are remembered per header hash.
+// never by number, and that provisional results stay local to the batch.
 func TestKeyLookupOnSideBranch(t *testing.T) {
 	engine := newTestEngine(t, testParams())
 	genesis := &types.Header{Number: big.NewInt(0), Time: testGenesisAt, Difficulty: big.NewInt(16)}
@@ -113,6 +113,7 @@ func TestKeyLookupOnSideBranch(t *testing.T) {
 	reader.add(side...)
 	reader.add(late...)
 
+	local := make(map[common.Hash]common.Hash)
 	lookup := chainLookup(reader)
 	for _, c := range []struct {
 		name   string
@@ -127,7 +128,7 @@ func TestKeyLookupOnSideBranch(t *testing.T) {
 		{"main 20", at(main, 20), at(main, 8).Hash()},
 		{"late 16", at(late, 16), at(main, 8).Hash()},
 	} {
-		got, err := engine.keyOf(lookup, c.header)
+		got, err := engine.resolveKey(lookup, c.header, local)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
@@ -148,11 +149,17 @@ func TestKeyLookupOnSideBranch(t *testing.T) {
 		t.Errorf("orphan: error %v, want %v", err, consensus.ErrUnknownAncestor)
 	}
 
-	// Remembered keys need no headers: a fresh header on the side branch
+	// Tentative keys need no headers inside this batch. A fresh side header
 	// finds its key through its parent's remembered result.
 	next := branch(at(side, 19), 1, "side, again")[0]
 	empty := newTestReader(testConfig(), genesis)
-	got, err := engine.keyOf(chainLookup(empty), next)
+	got, err := engine.resolveKey(chainLookup(empty), next, local)
+	if engine.keys.Len() != 0 {
+		t.Fatal("unverified key walk changed shared state")
+	}
+	if _, err := engine.keyOf(chainLookup(empty), next); !errors.Is(err, consensus.ErrUnknownAncestor) {
+		t.Fatal("unverified result escaped batch")
+	}
 	if err != nil || got != at(side, 8).Hash() {
 		t.Errorf("remembered key: got %x, %v; want %x", got, err, at(side, 8).Hash())
 	}

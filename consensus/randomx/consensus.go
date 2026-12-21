@@ -73,7 +73,7 @@ func (r *RandomX) VerifyHeader(chain consensus.ChainHeaderReader, header *types.
 	if parent == nil {
 		return consensus.ErrUnknownAncestor
 	}
-	// The number is checked before the key lookup, which remembers keys.
+	// Check the claimed height before following the parent links.
 	if err := checkNumber(header, parent); err != nil {
 		return err
 	}
@@ -84,7 +84,14 @@ func (r *RandomX) VerifyHeader(chain consensus.ChainHeaderReader, header *types.
 			return err
 		}
 	}
-	return r.verifyHeader(chain, header, parent, seal, key, uint64(r.now().Unix()))
+	if seal {
+		r.protectRecent(chain)
+	}
+	err := r.verifyHeader(chain, header, parent, seal, key, uint64(r.now().Unix()))
+	if seal && err == nil {
+		r.keys.Add(header.Hash(), key)
+	}
+	return err
 }
 
 // VerifyHeaders implements consensus.Engine. One sequential pass finds every
@@ -97,12 +104,14 @@ func (r *RandomX) VerifyHeaders(chain consensus.ChainHeaderReader, headers []*ty
 		return abort, results
 	}
 	var (
-		now     = uint64(r.now().Unix())
-		batch   = batchByHash(headers)
-		lookup  = batch.lookup(chain)
-		parents = make([]*types.Header, len(headers))
-		keys    = make([]common.Hash, len(headers))
-		errs    = make([]error, len(headers))
+		now        = uint64(r.now().Unix())
+		batch      = batchByHash(headers)
+		lookup     = batch.lookup(chain)
+		local      = make(map[common.Hash]common.Hash, min(len(headers), keyMemoSize))
+		checkSeals bool
+		parents    = make([]*types.Header, len(headers))
+		keys       = make([]common.Hash, len(headers))
+		errs       = make([]error, len(headers))
 	)
 	for i, header := range headers {
 		number := header.Number.Uint64()
@@ -114,15 +123,19 @@ func (r *RandomX) VerifyHeaders(chain consensus.ChainHeaderReader, headers []*ty
 			errs[i] = consensus.ErrUnknownAncestor
 			continue
 		}
-		// The number is checked before the key lookup, which remembers keys.
+		// Check the claimed height before following the parent links.
 		if errs[i] = checkNumber(header, parents[i]); errs[i] != nil {
 			continue
 		}
 		if seals[i] {
-			keys[i], errs[i] = r.keyOf(lookup, header)
+			checkSeals = true
+			keys[i], errs[i] = r.resolveKey(lookup, header, local)
 		}
 	}
 
+	if checkSeals {
+		r.protectRecent(chain)
+	}
 	workers := min(runtime.GOMAXPROCS(0), len(headers))
 	var (
 		inputs = make(chan int)
@@ -141,9 +154,10 @@ func (r *RandomX) VerifyHeaders(chain consensus.ChainHeaderReader, headers []*ty
 	go func() {
 		defer close(inputs)
 		var (
-			in, out = 0, 0
-			checked = make([]bool, len(headers))
-			feed    = inputs
+			in, out     = 0, 0
+			validPrefix = true
+			checked     = make([]bool, len(headers))
+			feed        = inputs
 		)
 		for {
 			select {
@@ -153,6 +167,12 @@ func (r *RandomX) VerifyHeaders(chain consensus.ChainHeaderReader, headers []*ty
 				}
 			case i := <-done:
 				for checked[i] = true; out < len(headers) && checked[out]; out++ {
+					// Completion can be out of order. Publish only a checked
+					// header in the successful prefix, never a skipped seal.
+					validPrefix = validPrefix && errs[out] == nil
+					if validPrefix && seals[out] {
+						r.keys.Add(headers[out].Hash(), keys[out])
+					}
 					results <- errs[out]
 				}
 				if out == len(headers) {
