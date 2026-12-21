@@ -30,14 +30,6 @@ import (
 	"github.com/holiman/uint256"
 )
 
-// The digests ghost commits in proofs/keys/bundle-root-key.sha256 and
-// proofs/keys/public-root-key.sha256 at the pinned revision, written here
-// apart from the release build's own constants.
-const (
-	committedBundleRootKeyDigest = "b6c6f3118c1c1d601f4d4d37b070dabfcb2bfec05c5665608ae71f128fc146cf"
-	committedPublicRootKeyDigest = "d00492b05e4513aed78b20a4291d2696bc8e112792490c3f423f398f2a5a93f5"
-)
-
 // stubRootProof is the stub verifier's root proof of binding
 // (ghostprivtest.BundleProof, ghostprivtest.PublicRootProof): the whole root
 // proof field, K("ghost/test-proof/v1", binding) and then zeros.
