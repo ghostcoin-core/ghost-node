@@ -16,8 +16,9 @@ Keep an Ed25519 approval key under independent, offline custody, separate
 from the release signer, build machines, hosting accounts and repository
 administrators. Keep a tested recovery copy offline. Never upload the private
 key to the build system. Review and publish only the public key in the
-`update_root` line in `install/install.sh`, as single-line base64 of its DER
-SubjectPublicKeyInfo. Distribute its fingerprint by a separate authenticated
+`update_root` line in `install/install.sh` and the matching `updateRoot`
+constant in `install/winsetup/approval.go`. Encode the DER SubjectPublicKeyInfo
+as one line of base64. Distribute its fingerprint by a separate authenticated
 channel. The two keys must differ. Set up the release environment to restrict
 access to approved tags and independent reviewers. Require two-factor
 authentication for organization members. Check these settings separately.
@@ -65,11 +66,11 @@ for organization members and an independent reviewer for publication.
    zeros. Build number `MAJOR*1000000 + MINOR*1000 + PATCH` must be positive
    and greater than every published release. Never reuse a version.
 2. The [release workflow](../.github/workflows/release.yml) builds the tag.
-   Preparation pins the platform checkers and archives by SHA-256, embeds
+   Preparation pins checkers, archives and Windows setup files by SHA-256, embeds
    the build and UTC issue time, and saves the exact candidate artifact.
    Verify the tag, commit, artifact ID and installer digest for this attempt.
 3. The offline reviewer independently checks the source, release public key,
-   URL, version, issue time, checker and archive hashes against clean
+   URL, version, issue time, checker, setup and archive hashes against clean
    rebuilds. Compare the entire installer to the reviewed template with
    those substitutions. Check the exact bytes, including the outer shell.
    Refuse unexplained differences. Sign that file once with the offline

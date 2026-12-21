@@ -17,6 +17,8 @@
 package main
 
 import (
+	"github.com/ethereum/go-ethereum/install/internal/approval"
+
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -53,33 +55,33 @@ func TestOfflineApproval(t *testing.T) {
 		text := body(key)
 		release := installer(text)
 		online, offline := ed25519.Sign(key, release), ed25519.Sign(root, release)
-		for _, at := range []time.Time{now, now.Add(approvalLifetime - time.Second)} {
-			got, err := approve(trusted, release, online, offline, []byte(text), at)
+		for _, at := range []time.Time{now, now.Add(approval.Lifetime - time.Second)} {
+			got, err := approval.Check(trusted, release, online, offline, []byte(text), at)
 			if err != nil || !bytes.Equal(got, keyPEM(t, key.Public())) {
 				t.Fatalf("valid approval: %v", err)
 			}
 		}
-		for _, at := range []time.Time{now.Add(-time.Second), now.Add(approvalLifetime)} {
-			if _, err := approve(trusted, release, online, offline, nil, at); err == nil {
+		for _, at := range []time.Time{now.Add(-time.Second), now.Add(approval.Lifetime)} {
+			if _, err := approval.Check(trusted, release, online, offline, nil, at); err == nil {
 				t.Fatal("out-of-window approval")
 			}
 		}
-		if _, err := approve(trusted, release, online, offline, []byte(text+"# changed\n"), now); err == nil {
+		if _, err := approval.Check(trusted, release, online, offline, []byte(text+"# changed\n"), now); err == nil {
 			t.Fatal("different running body")
 		}
-		if _, err := approve(trusted, release, online, nil, nil, now); err == nil {
+		if _, err := approval.Check(trusted, release, online, nil, nil, now); err == nil {
 			t.Fatal("single signer")
 		}
-		if _, err := approve(b64(next), release, online, offline, nil, now); err == nil {
+		if _, err := approval.Check(b64(next), release, online, offline, nil, now); err == nil {
 			t.Fatal("wrong local root")
 		}
 		newer := append(bytes.Clone(release), '\n')
-		if _, err := approve(trusted, newer, ed25519.Sign(key, newer), offline, nil, now); err == nil {
+		if _, err := approval.Check(trusted, newer, ed25519.Sign(key, newer), offline, nil, now); err == nil {
 			t.Fatal("approval on different bytes")
 		}
 	}
 	release := installer(body(next))
-	if _, err := approve(trusted, release, ed25519.Sign(old, release), ed25519.Sign(root, release), nil, now); err == nil {
+	if _, err := approval.Check(trusted, release, ed25519.Sign(old, release), ed25519.Sign(root, release), nil, now); err == nil {
 		t.Fatal("superseded key accepted")
 	}
 	for _, text := range []string{
@@ -93,7 +95,7 @@ func TestOfflineApproval(t *testing.T) {
 		if text == body(root) {
 			key = root
 		}
-		if _, err := approve(trusted, file, ed25519.Sign(key, file), ed25519.Sign(root, file), nil, now); err == nil {
+		if _, err := approval.Check(trusted, file, ed25519.Sign(key, file), ed25519.Sign(root, file), nil, now); err == nil {
 			t.Fatal("malformed approval accepted")
 		}
 	}

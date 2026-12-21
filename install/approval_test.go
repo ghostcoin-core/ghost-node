@@ -19,6 +19,8 @@
 package install
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -320,6 +322,13 @@ func TestOfflinePublication(t *testing.T) {
 	if out, err := runPinEnv(t, installer, dist, actionsEnv); err != nil {
 		t.Fatalf("prepare: %s (%v)", out, err)
 	}
+	candidate := readFile(t, installer)
+	for _, arch := range []string{"amd64", "arm64"} {
+		setup := []byte("setup-" + arch)
+		write(filepath.Join(dist, "ghost-setup-windows-"+arch+".exe"), setup)
+		candidate = strings.Replace(candidate, "windows_setup_"+arch+"=UNCONFIGURED", fmt.Sprintf("windows_setup_%s=%x", arch, sha256.Sum256(setup)), 1)
+	}
+	write(installer, []byte(candidate))
 	script := []byte(readFile(t, installer))
 	run := func(ok bool) {
 		t.Helper()
@@ -335,6 +344,11 @@ func TestOfflinePublication(t *testing.T) {
 	write(installer+".root.sig", signer.sign(script))
 	run(false)
 	write(installer+".root.sig", authority.sign(script))
+	run(true)
+	setup := filepath.Join(dist, "ghost-setup-windows-arm64.exe")
+	write(setup, []byte("unapproved setup"))
+	run(false)
+	write(setup, []byte("setup-arm64"))
 	run(true)
 	write(installer, append(script, '\n'))
 	run(false)

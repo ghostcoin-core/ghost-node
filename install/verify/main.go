@@ -29,38 +29,20 @@
 package main
 
 import (
-	"bytes"
 	"crypto/ed25519"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
-)
 
-// spkiPrefix is the DER of an ed25519 SubjectPublicKeyInfo up to the key's
-// 32 bytes (RFC 8410).
-var spkiPrefix = []byte{0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00}
+	"github.com/ethereum/go-ethereum/install/internal/approval"
+)
 
 // errBadSignature means the signature is well-formed but does not match.
 var errBadSignature = errors.New("the signature does not match the key")
 
-// parseKey returns the ed25519 key of a PEM "PUBLIC KEY" block holding
-// nothing else.
-func parseKey(keyFile []byte) (ed25519.PublicKey, error) {
-	block, rest := pem.Decode(keyFile)
-	if block == nil || block.Type != "PUBLIC KEY" || len(bytes.TrimSpace(rest)) != 0 {
-		return nil, errors.New("the key file is not one PEM PUBLIC KEY block")
-	}
-	der := block.Bytes
-	if len(der) != len(spkiPrefix)+ed25519.PublicKeySize || !bytes.HasPrefix(der, spkiPrefix) {
-		return nil, errors.New("the key file does not hold an ed25519 public key")
-	}
-	return ed25519.PublicKey(der[len(spkiPrefix):]), nil
-}
-
 // verify checks that sig is the signature of archive by the key in keyFile.
 func verify(keyFile, archive, sig []byte) error {
-	key, err := parseKey(keyFile)
+	key, err := approval.ParseKey(keyFile)
 	if err != nil {
 		return err
 	}

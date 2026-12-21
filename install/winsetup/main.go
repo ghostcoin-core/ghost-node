@@ -30,7 +30,7 @@
 // It downloads the release archive ghost-node-windows-<arch>.tar.gz and its
 // signature, <archive>.sig, the raw 64-byte ed25519 signature of the
 // archive's bytes, over https only, and checks the signature against the
-// release key pinned in setup.go before it unpacks anything. On any doubt
+// release key approved by the offline authority before unpacking. On any doubt
 // about a download, the signature or the archive it stops with nothing
 // installed and says why.
 //
@@ -42,13 +42,11 @@
 // built into it, the public test network. It prints the mining address and how
 // to check on the node.
 //
-// Updates are on by default: it copies itself to the same directory and adds
-// a second value to the Run key that runs "ghost-setup.exe --update --daily"
-// at login, which checks for a new release at most once a day. An update
-// passes the same checks as an install, keeps the previous geth.exe until the
-// node has restarted on the new one, and keeps the config and the mining
-// address; a refused update changes nothing and leaves the running node
-// alone. An install over an existing config, or an update, rewrites only the
+// In the dormant update path, both the online release signature and
+// offline approval must cover the installer manifest and its asset hashes.
+// A changed setup applies its own update logic from a versioned path. An
+// existing daily login entry follows it. The previous geth.exe stays until
+// the new one has started. Each install or update rewrites only the
 // config's HTTPCors line when it is not the current list of web app origins,
 // and the node restarts with it. GHOST_NO_UPDATE=1 at install time leaves the update out.
 //
@@ -80,8 +78,7 @@
 // differs and restarts the task. GHOST_NO_DASHBOARD=1 at install time leaves
 // the dashboard out, and takes out one installed before.
 //
-// It is built with the standard library and internal/winsvc only, with cgo
-// off, for windows/amd64 and windows/arm64.
+// It is built without cgo for windows/amd64 and windows/arm64.
 package main
 
 import (

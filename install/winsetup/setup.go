@@ -20,13 +20,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -42,15 +40,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gofrs/flock"
+
 	"github.com/ethereum/go-ethereum/internal/winsvc"
 )
-
-// releaseKey is the release key: the public half of the key that signs every
-// release. The same key is install/release-key.pub; a test keeps the two equal.
-const releaseKey = `-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEA/5nNW/CysxPVl+S5p5VJxi2ywNlEl3HQ1/BzHSAQZ3A=
------END PUBLIC KEY-----
-`
 
 const (
 	// defaultReleaseURL is where the latest release is downloaded from. The
@@ -88,9 +81,8 @@ const (
 // minerThreadsPattern is a number of cores GHOST_MINE_THREADS may give.
 var minerThreadsPattern = regexp.MustCompile(`^[1-9][0-9]{0,3}$`)
 
-// webOrigins are the Ghost web apps the node's HTTP RPC allows: their current
-// addresses, then their older ones, which still serve them.
-var webOrigins = []string{"https://app.specter.cash", "https://wallet.specter.cash", "https://ghost-webapp-alpha.vercel.app", "https://ghost-wallet-nine.vercel.app"}
+// webOrigins are the two project domains allowed to reach the node's HTTP RPC.
+var webOrigins = []string{"https://app.specter.cash", "https://wallet.specter.cash"}
 
 // configCors matches the config's HTTPCors line, without its line ending.
 var configCors = regexp.MustCompile(`(?m)^HTTPCors = [^\r\n]*`)
@@ -140,7 +132,11 @@ type userEnv interface {
 type setup struct {
 	releaseURL string // https, with no trailing slash
 	client     *http.Client
-	key        ed25519.PublicKey
+	authority  string
+	expected   string // optional digest passed from a previous setup
+	installer  string // path of the approved setup saved for login
+	next       string // nonempty when this release requires a handoff
+	runSetup   func(exe, expected string, args ...string) ([]byte, error)
 	arch       string // amd64 or arm64
 	home       string // %USERPROFILE%\.ghost-node
 	self       string // this ghost-setup.exe, copied into home
@@ -176,12 +172,9 @@ type setup struct {
 }
 
 // newSetup returns the setup that getenv's environment asks for, with the
-// pinned release key. Its Run key and processes are left for the caller.
+// pinned offline authority. Its Run key and processes are left for the caller.
 func newSetup(getenv func(string) string, self string, out io.Writer) (*setup, error) {
-	key, err := parseKey([]byte(releaseKey))
-	if err != nil {
-		return nil, fmt.Errorf("the pinned release key: %w", err)
-	}
+	var err error
 	profile := getenv("USERPROFILE")
 	if profile == "" || !filepath.IsAbs(profile) {
 		return nil, errors.New("USERPROFILE is not set to a directory, so there is nowhere to install the node")
@@ -227,7 +220,9 @@ func newSetup(getenv func(string) string, self string, out io.Writer) (*setup, e
 	return &setup{
 		releaseURL:  releaseURL,
 		client:      client,
-		key:         key,
+		authority:   updateRoot,
+		expected:    getenv(handoffName),
+		runSetup:    runSuccessor,
 		arch:        arch,
 		home:        filepath.Join(profile, homeDirName),
 		self:        self,
@@ -291,31 +286,18 @@ func runCommand(exe string, args ...string) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
-// spkiPrefix is the DER of an ed25519 SubjectPublicKeyInfo up to the key's
-// 32 bytes (RFC 8410).
-var spkiPrefix = []byte{0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00}
-
-// parseKey returns the ed25519 key of a PEM "PUBLIC KEY" block holding
-// nothing else.
-func parseKey(keyFile []byte) (ed25519.PublicKey, error) {
-	block, rest := pem.Decode(keyFile)
-	if block == nil || block.Type != "PUBLIC KEY" || len(bytes.TrimSpace(rest)) != 0 {
-		return nil, errors.New("not one PEM PUBLIC KEY block")
-	}
-	der := block.Bytes
-	if len(der) != len(spkiPrefix)+ed25519.PublicKeySize || !bytes.HasPrefix(der, spkiPrefix) {
-		return nil, errors.New("not an ed25519 public key")
-	}
-	return ed25519.PublicKey(der[len(spkiPrefix):]), nil
-}
-
 func (s *setup) say(format string, args ...any) {
 	fmt.Fprintf(s.out, "ghost-node: "+format+"\n", args...)
 }
 
-func (s *setup) binDir() string     { return filepath.Join(s.home, "bin") }
-func (s *setup) gethPath() string   { return filepath.Join(s.binDir(), gethExeName) }
-func (s *setup) setupPath() string  { return filepath.Join(s.home, setupExeName) }
+func (s *setup) binDir() string   { return filepath.Join(s.home, "bin") }
+func (s *setup) gethPath() string { return filepath.Join(s.binDir(), gethExeName) }
+func (s *setup) setupPath() string {
+	if s.installer != "" {
+		return s.installer
+	}
+	return filepath.Join(s.home, setupExeName)
+}
 func (s *setup) dataDir() string    { return filepath.Join(s.home, "data") }
 func (s *setup) password() string   { return filepath.Join(s.home, "password") }
 func (s *setup) stampPath() string  { return filepath.Join(s.home, "update.checked") }
@@ -391,22 +373,49 @@ func (s *setup) run(m mode) error {
 	if s.runKey == nil || s.procs == nil || s.runGeth == nil || s.userEnv == nil || s.setenv == nil || s.runTool == nil || s.portBusy == nil {
 		return errors.New("the setup has no Run key, process, environment or geth access")
 	}
-	if m == modeInstall {
-		return s.install()
+	// Serialize reading and advancing the release floor across manual and
+	// login updates. The OS drops the lock even if the process is interrupted.
+	guard := flock.New(s.home + ".setup.lock")
+	ok, err := guard.TryLock()
+	if err != nil {
+		return fmt.Errorf("cannot lock the installer: %w", err)
 	}
-	return s.update(m == modeDailyUpdate)
+	if !ok {
+		return errors.New("another Ghost setup is in progress")
+	}
+	if m == modeInstall {
+		err = s.install()
+	} else {
+		err = s.update(m == modeDailyUpdate)
+	}
+	if unlockErr := guard.Unlock(); unlockErr != nil {
+		return unlockErr
+	}
+	if err != nil || s.next == "" {
+		return err
+	}
+	var args []string
+	if m != modeInstall {
+		args = []string{"--update"}
+	}
+	out, err := s.runSetup(s.setupPath(), s.next, args...)
+	fmt.Fprint(s.out, string(out))
+	if err != nil {
+		return fmt.Errorf("the approved setup could not apply this release: %w", err)
+	}
+	return nil
 }
 
 // release is a verified and unpacked release.
 type release struct {
-	geth     string // its geth.exe
-	genesis  string // its genesis.json, "" if it has the network built in
-	sum      [32]byte
-	version  semver
-	build    uint64 // monotonic release build number signed inside the archive
-	hasBuild bool
-	dash     string // its ghost-dash.exe, "" if it has no dashboard
-	dashSum  [32]byte
+	geth    string // its geth.exe
+	genesis string // its genesis.json, "" if it has the network built in
+	sum     [32]byte
+	version semver
+	*candidate
+	setupData []byte
+	dash      string // its ghost-dash.exe, "" if it has no dashboard
+	dashSum   [32]byte
 }
 
 // semver is a parsed MAJOR.MINOR.PATCH[-PRERELEASE] release version used to
@@ -543,18 +552,6 @@ func parseReleaseBuild(blob []byte) (uint64, bool) {
 	return n, true
 }
 
-func (s *setup) installedBuild() uint64 {
-	blob, err := os.ReadFile(s.buildPath())
-	if err != nil {
-		return 0
-	}
-	n, ok := parseReleaseBuild(blob)
-	if !ok {
-		return 0
-	}
-	return n
-}
-
 // installedVersion returns the highest known version already installed,
 // checking both the installed geth binary and the recorded release-version
 // high-water mark.
@@ -578,69 +575,30 @@ func (s *setup) installedVersion() (semver, bool) {
 	return best, have
 }
 
-// checkNotDowngrade enforces monotonic release progression. When an installed
-// release recorded an authenticated release-build number (> 0), any replacement
-// binary must carry a strictly higher signed release-build (preventing replay
-// of older archives even when geth version strings match); identical binaries
-// at the same build are allowed as a no-op re-check. Semver precedence is also
-// checked as defense-in-depth.
-func (s *setup) checkNotDowngrade(rel *release, sameBinary bool) error {
-	if curBuild := s.installedBuild(); curBuild > 0 {
-		if !rel.hasBuild {
-			return fmt.Errorf("the downloaded release carries no release-build number while build %d is installed; refusing to downgrade", curBuild)
-		}
-		if rel.build < curBuild {
-			return fmt.Errorf("the downloaded release (build %d) is older than the installed release (build %d); refusing to downgrade", rel.build, curBuild)
-		}
-		if rel.build == curBuild && !sameBinary {
-			return fmt.Errorf("the downloaded release (build %d) is not newer than the installed release (build %d) and has a different binary; refusing to downgrade", rel.build, curBuild)
-		}
-	}
-	if cur, ok := s.installedVersion(); ok && compareSemver(rel.version, cur) < 0 {
-		return fmt.Errorf("the downloaded %s (%s) is older than the installed version (%s); refusing to downgrade", gethExeName, rel.version, cur)
-	}
-	return nil
-}
-
-func (s *setup) recordReleaseState(rel *release) error {
-	if err := writeFileAtomic(s.versionPath(), []byte(rel.version.String()+"\n")); err != nil {
-		return err
-	}
-	if rel.hasBuild && rel.build > 0 {
-		if err := writeFileAtomic(s.buildPath(), []byte(strconv.FormatUint(rel.build, 10)+"\n")); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // fetchRelease downloads the release archive and its signature into work,
 // checks the signature, and only then unpacks the archive. Every error means
 // nothing was unpacked outside work.
 func (s *setup) fetchRelease(work string) (*release, error) {
+	c, err := s.candidate()
+	if err != nil {
+		return nil, err
+	}
 	asset := s.assetName()
 	s.say("downloading %s", asset)
-	archive, err := s.download(s.releaseURL+"/"+asset, maxArchiveSize)
+	archive, err := s.verifiedAsset(c, asset, c.archive, maxArchiveSize)
 	if err != nil {
 		return nil, err
 	}
-	sig, err := s.download(s.releaseURL+"/"+asset+".sig", ed25519.SignatureSize)
+	setupData, err := s.verifiedAsset(c, "ghost-setup-windows-"+s.arch+".exe", c.setup, 64<<20)
 	if err != nil {
 		return nil, err
-	}
-	if len(sig) != ed25519.SignatureSize {
-		return nil, fmt.Errorf("the signature of %s is not a %d-byte ed25519 signature", asset, ed25519.SignatureSize)
-	}
-	if len(s.key) != ed25519.PublicKeySize || !ed25519.Verify(s.key, archive, sig) {
-		return nil, fmt.Errorf("the signature of %s does not match the release key", asset)
 	}
 	s.say("the release signature is valid")
-
 	dir := filepath.Join(work, "release")
 	if err := unpack(archive, dir); err != nil {
 		return nil, fmt.Errorf("the release archive %s: %w", asset, err)
 	}
-	rel := &release{geth: filepath.Join(dir, gethExeName)}
+	rel := &release{candidate: c, setupData: setupData, geth: filepath.Join(dir, gethExeName)}
 	if fi, err := os.Lstat(rel.geth); err != nil || !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("the release archive %s holds no %s", asset, gethExeName)
 	}
@@ -665,7 +623,9 @@ func (s *setup) fetchRelease(work string) (*release, error) {
 		if !ok {
 			return nil, fmt.Errorf("the release archive %s holds an invalid release-build", asset)
 		}
-		rel.build, rel.hasBuild = n, true
+		if c.build != n {
+			return nil, errors.New("inconsistent release-build in archive; refusing to downgrade")
+		}
 	}
 	out, err := s.runGeth(rel.geth, "version")
 	if err != nil {
@@ -676,6 +636,9 @@ func (s *setup) fetchRelease(work string) (*release, error) {
 		return nil, fmt.Errorf("could not read the version of the downloaded %s from: %s", gethExeName, lastLines(out))
 	}
 	rel.version = ver
+	if err := s.checkVersion(rel); err != nil {
+		return nil, err
+	}
 	return rel, nil
 }
 
@@ -814,12 +777,8 @@ func (s *setup) install() error {
 		return fmt.Errorf("%v; refusing to install. Nothing was installed", err)
 	}
 	first := !isFile(s.gethPath())
-	if !first {
-		have, err := fileSum(s.gethPath())
-		sameBinary := err == nil && have == rel.sum
-		if err := s.checkNotDowngrade(rel, sameBinary); err != nil {
-			return fmt.Errorf("%v; refusing to install. Nothing was installed", err)
-		}
+	if handoff, err := s.prepareSetup(rel); err != nil || handoff {
+		return err
 	}
 	dashboard := s.dashboard && rel.dash != ""
 	if dashboard {
@@ -833,6 +792,9 @@ func (s *setup) install() error {
 			return fmt.Errorf("could not make %s: %w", dir, err)
 		}
 	}
+	if err := s.recordReleaseState(rel); err != nil {
+		return fmt.Errorf("could not record the release before activation: %w", err)
+	}
 	svc := s.service()
 	// A node installed before runs the geth.exe about to be replaced.
 	if pid, err := svc.Stop(); err != nil {
@@ -843,10 +805,7 @@ func (s *setup) install() error {
 	if err := installFile(rel.geth, s.gethPath()); err != nil {
 		return fmt.Errorf("could not install %s: %w", gethExeName, err)
 	}
-	if err := s.recordReleaseState(rel); err != nil {
-		return fmt.Errorf("could not record the installed release metadata: %w", err)
-	}
-	if err := installFile(s.self, s.setupPath()); err != nil {
+	if err := s.saveSetup(rel.candidate, rel.setupData); err != nil {
 		return fmt.Errorf("could not install %s: %w", setupExeName, err)
 	}
 	address, err := s.configure()
@@ -1049,12 +1008,18 @@ func (s *setup) update(daily bool) error {
 	if err != nil {
 		return err
 	}
-	if err := s.checkNotDowngrade(rel, have == rel.sum); err != nil {
-		return fmt.Errorf("%v. Nothing was changed, and the running node was left alone", err)
+	if handoff, err := s.prepareSetup(rel); err != nil || handoff {
+		return err
 	}
 	threads, threadsChanged, err := s.minerThreads()
 	if err != nil {
 		return fmt.Errorf("%v; refusing to update. Nothing was changed, and the running node was left alone", err)
+	}
+	if err := s.recordReleaseState(rel); err != nil {
+		return fmt.Errorf("could not record the release before activation: %w", err)
+	}
+	if err := s.activateSetup(rel); err != nil {
+		return err
 	}
 	if err := s.applyThreads(threads, threadsChanged); err != nil {
 		return err
@@ -1099,7 +1064,6 @@ func (s *setup) update(daily bool) error {
 	_, startErr := s.startNode(svc)
 	if startErr == nil {
 		os.Remove(previous)
-		_ = s.recordReleaseState(rel)
 		s.say("updated the node to the latest release and restarted it")
 		s.say("mining on %s", s.threadsSummary(threads))
 		return s.updateDashboard(rel)
