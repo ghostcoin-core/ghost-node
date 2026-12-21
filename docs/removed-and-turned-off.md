@@ -22,6 +22,7 @@ carry over.
 | The OpenRPC discovery service, which parsed the node's source at run time | `node/openrpc.go` |
 | The switches that turn Ethereum Classic's rules on at run time: `--ecbp1100`, `--override.ecbp1100.deactivate`, `--ecbp1100.nodisable` and `admin_ecbp1100` | `cmd`, `eth` |
 | The fork override flags `--override.shanghai`, `--override.cancun` and `--override.verkle` | `cmd`, `eth/ethconfig` |
+| The node options `--vm.evm` and `--vm.ewasm` | All Ghost networks use the built-in interpreter. Remove nonempty `EVMInterpreter` and `EWASMInterpreter` settings from the `[Eth]` section. Empty values in older configuration files still load. The standalone `evm` tool is unchanged. |
 | The fake proof-of-work flags `--fakepow` and `--fakepow.poisson` | `cmd/utils` |
 | The blob transaction pool and its flags | `eth/backend.go`, `cmd/utils` |
 | Core-Geth's CI, documentation site, release scripts, chain-spec tool and Ethereum Classic test fixtures | repository root, `cmd/echainspec`, `tests` |

@@ -921,6 +921,7 @@ Please note that --` + MetricsHTTPFlag.Name + ` must be set to start the server.
 		Value:    metrics.DefaultConfig.InfluxDBTags,
 		Category: flags.MetricsCategory,
 	}
+	// Only the standalone evm tool supports alternate interpreters.
 	EWASMInterpreterFlag = &cli.StringFlag{
 		Name:  "vm.ewasm",
 		Usage: "External ewasm configuration (default = built-in interpreter)",
@@ -1710,18 +1711,6 @@ func SetEthConfig(ctx *cli.Context, stack *node.Node, cfg *ethconfig.Config) {
 		cfg.RPCGasCap = ctx.Uint64(RPCGlobalGasCapFlag.Name)
 	}
 
-	if ctx.IsSet(EWASMInterpreterFlag.Name) {
-		cfg.EWASMInterpreter = ctx.String(EWASMInterpreterFlag.Name)
-		vm.InitEVMCEwasm(cfg.EWASMInterpreter)
-	}
-
-	if ctx.IsSet(EVMInterpreterFlag.Name) {
-		cfg.EVMInterpreter = ctx.String(EVMInterpreterFlag.Name)
-		vm.InitEVMCEVM(cfg.EVMInterpreter)
-	}
-	if ctx.IsSet(RPCGlobalGasCapFlag.Name) {
-		cfg.RPCGasCap = ctx.Uint64(RPCGlobalGasCapFlag.Name)
-	}
 	if cfg.RPCGasCap != 0 {
 		log.Info("Set global gas cap", "cap", cfg.RPCGasCap)
 	} else {

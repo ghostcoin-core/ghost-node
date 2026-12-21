@@ -190,11 +190,10 @@ type Config struct {
 	// Miscellaneous options
 	DocRoot string `toml:"-"`
 
-	// Type of the EWASM interpreter ("" for default)
+	// Older config dumps include these fields with empty defaults.
+	// Ghost requires the built-in interpreter on every network.
 	EWASMInterpreter string
-
-	// Type of the EVM interpreter ("" for default)
-	EVMInterpreter string
+	EVMInterpreter   string
 
 	// RPCGasCap is the global gas cap for eth-call variants.
 	RPCGasCap uint64
@@ -211,6 +210,14 @@ type Config struct {
 	// gen_config.go refuses a file that names one. The TOML encoder must not
 	// reflect over this unexported field; MarshalTOML writes the settings.
 	checkpointConfig `toml:"-"`
+}
+
+// CheckInterpreters rejects alternate execution engines before opening a chain.
+func (c *Config) CheckInterpreters() error {
+	if c.EVMInterpreter != "" || c.EWASMInterpreter != "" {
+		return fmt.Errorf("Ghost requires the built-in interpreter, remove EVMInterpreter and EWASMInterpreter from the node configuration")
+	}
+	return nil
 }
 
 // ConsensusChainID returns the chain ID that picks a chain's consensus
