@@ -52,7 +52,7 @@ const (
 	publicFixtureHead    = ghostpriv.RootKeySize + 8 + ghostpriv.PublicBindingSize
 )
 
-// bundleRootFixture is the real test-shape bundle root of one version 2
+// bundleRootFixture carries the bundle root of one version 2
 // reveal (ghostverifier/examples/rootfixture.rs): the bundle root key, the
 // chain, the spent coin's F and value, the reveal and the shrink proof.
 type bundleRootFixture struct {
@@ -92,7 +92,14 @@ func readRootFixture(t *testing.T, name string, head int) []byte {
 
 func loadBundleRoot(t *testing.T) *bundleRootFixture {
 	t.Helper()
-	b := readRootFixture(t, "bundle_root.bin", bundleFixtureHead)
+	return decodeBundleRoot(t, readRootFixture(t, "bundle_root.bin", bundleFixtureHead))
+}
+
+func decodeBundleRoot(t *testing.T, b []byte) *bundleRootFixture {
+	t.Helper()
+	if len(b) <= bundleFixtureHead || len(b) > bundleFixtureHead+ghostpriv.ProofSize {
+		t.Fatalf("invalid bundle fixture length %d", len(b))
+	}
 	key, rest := b[:ghostpriv.RootKeySize], b[ghostpriv.RootKeySize:]
 	params, rest := rest[:rootFixtureParams], rest[rootFixtureParams:]
 	if v := binary.BigEndian.Uint16(params[8:10]); v != ghostpriv.RevealVersion {
@@ -359,6 +366,13 @@ func TestLinkedRootBundleBlock(t *testing.T) {
 	restore := ghostpriv.SetVerifier(linkedRootVerifier(t, b, p))
 	t.Cleanup(restore)
 
+	checkBundleBlock(t, b, true)
+}
+
+// Exercise the same state transitions with a test key and with the release
+// verifier. Only the test build has an unkeyed default.
+func checkBundleBlock(t *testing.T, b *bundleRootFixture, testKeys bool) {
+	t.Helper()
 	f := newFixture(t, 5*ghostpriv.GasPriv, nil)
 	if b.chainID != f.chainID || b.genesis != f.genesis.Hash() {
 		t.Fatalf("the fixture is for chain %d, genesis %x; the test chain is chain %d, genesis %x",
@@ -454,6 +468,56 @@ func TestLinkedRootBundleBlock(t *testing.T) {
 	}
 	insertBad("changed root proof byte", build(bad, false), ghostpriv.ErrBundleProof)
 
-	ghostpriv.SetVerifier(nil)
-	insertBad("default verifier", blocks, ghostpriv.ErrBundleUnsupported)
+	changed := *b.reveal
+	changed.Recipient[0] ^= 1
+	altered := *bundle
+	altered.Reveals = []*ghostpriv.Reveal{&changed}
+	insertBad("changed recipient", build(bundleTx(t, &altered), false), ghostpriv.ErrBundleProof)
+
+	// Replace the bundle by a longer branch retaining only the signed commit.
+	// Both the payment and spend must disappear. Switch back by extending
+	// the exact original bundle branch, then check the restored state.
+	fork := func(n int, pay bool) []*types.Block {
+		branch, _ := f.generate(n, func(i int, g *core.BlockGen) {
+			if i == 0 {
+				g.AddTx(fixtureCommit(f, c))
+			} else if i == 1 && pay {
+				g.SetCoinbase(bundleMiner)
+				g.AddTx(good)
+			}
+		})
+		if branch[0].Hash() != blocks[0].Hash() || (pay && branch[1].Hash() != blocks[1].Hash()) {
+			t.Fatal("the fork does not share the expected blocks")
+		}
+		return branch
+	}
+	without := fork(3, false)
+	f.insert(chain, without[1:])
+	st, err = chain.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, out = ghostpriv.Totals(st)
+	if chain.CurrentBlock().Hash() != without[2].Hash() || !in.Eq(input.value) || !out.IsZero() ||
+		!st.GetBalance(b.reveal.Recipient).IsZero() || ghosttree.IsSpent(st, ghosttree.Coin, marker) ||
+		ghosttree.CoinMarkerSetCount(st) != 1 || *without[2].Header().CoinTreeRoot != b.reveal.Root {
+		t.Fatal("bundle effects survived replacement by the commit-only branch")
+	}
+	with := fork(4, true)
+	f.insert(chain, with[2:])
+	st, err = chain.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, out = ghostpriv.Totals(st)
+	if chain.CurrentBlock().Hash() != with[3].Hash() || !in.Eq(input.value) || !out.Eq(debit) ||
+		!st.GetBalance(b.reveal.Recipient).Eq(paid) || !ghosttree.IsSpent(st, ghosttree.Coin, marker) ||
+		ghosttree.CoinMarkerSetCount(st) != 2 || *with[3].Header().CoinTreeRoot != wantRoot {
+		t.Fatal("restored bundle was not applied exactly once")
+	}
+
+	if testKeys {
+		ghostpriv.SetVerifier(nil)
+		insertBad("default verifier", blocks, ghostpriv.ErrBundleUnsupported)
+	}
 }

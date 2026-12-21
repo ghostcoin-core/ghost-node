@@ -7,7 +7,7 @@ trap 'rm -rf -- "$work"' EXIT
 export CGO_ENABLED=1
 unset GHOST_REAL_PROOF_REQUEST GHOST_ROOT_FIXTURE_REQUEST GHOST_WRITE_ROOT_FIXTURES
 unset GHOST_ROOT_FIXTURE_DIR GHOST_ORDINARY_FIXTURE_DIR GHOST_ALTERNATIVE_RELEASE
-unset GHOST_REGISTERED_REQUEST GHOST_REGISTERED_PROOF
+unset GHOST_REGISTERED_REQUEST GHOST_REGISTERED_PROOF GHOST_RELEASE_BUNDLE
 unset GHOST_ROOT_PROOF_DIR
 cargo_args=(--release --locked --manifest-path ghostverifier/Cargo.toml)
 target=${CARGO_TARGET_DIR:-"$PWD/build/cache/ghostverifier"}
@@ -53,6 +53,15 @@ registered_input() {
 }
 
 case "${1:-}" in
+    bundle)
+        # Derive the request in Go. Keep the parallel prover separate from
+        # the release verifier, which always uses default features.
+        link_verifier
+        GHOST_ROOT_FIXTURE_REQUEST="$work/request.bin" go_cases ghostrelease ./core/ghostpriv TestRootFixtureInputs
+        cargo run "${cargo_args[@]}" --features ghost-proofs/parallel --target-dir "$target/prover" \
+            --example rootfixture -- --release-bundle "$work/request.bin" "$work"
+        GHOST_RELEASE_BUNDLE="$work/bundle_root.bin" go_cases ghostrelease ./core/ghostpriv TestProductionBundleBlock
+        ;;
     registered)
         # Opt in to the large production prover. Link the release verifier
         # separately with its usual default features and pinned key.
@@ -73,7 +82,7 @@ case "${1:-}" in
     statements)
         link_verifier
         registered_input
-        go_cases ghostrelease ./core/ghostpriv TestRegisteredPublicRootBlock
+        go_cases ghostrelease ./core/ghostpriv TestRegisteredPublicRootBlock TestProductionBundleBlock
         GHOST_ROOT_FIXTURE_REQUEST="$work/request.bin" go_cases ghostrelease ./core/ghostpriv TestRootFixtureInputs
         cargo run "${cargo_args[@]}" --target-dir "$target" --example ordinaryfixture -- "$work"
         export GHOST_ORDINARY_FIXTURE_DIR="$work"
@@ -102,7 +111,7 @@ case "${1:-}" in
         GHOST_ALTERNATIVE_RELEASE="$work/release" go_cases ghostproofs ./core/txpool/ghostpool TestRealProofDataAlternatives TestRealProofDataInclusion
         ;;
     *)
-        echo "usage: $0 roots|statements|holding|registered" >&2
+        echo "usage: $0 roots|statements|holding|registered|bundle" >&2
         exit 2
         ;;
 esac

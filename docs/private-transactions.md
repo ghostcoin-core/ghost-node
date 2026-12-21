@@ -583,6 +583,24 @@ regenerates and verifies a fresh proof with the full prover. The proof
 contains one test binding. This is a compatibility check, with no claim
 about a full block or the soundness of the proof system.
 
+The release verifier also imports a signed coin commitment followed by a
+single bundled reveal. The statements job reads the public test fixture
+`core/ghostpriv/testdata/production_bundle_root.bin.gz`. The verifier uses
+its compiled key. The copy of the key in the fixture is checked separately
+and never installed. The test checks the recipient, hidden value, marker and
+change, rejects a changed recipient or proof, and switches to a longer
+branch that retains only the commit. Extending the original branch must
+restore the payment exactly once.
+
+To regenerate the bundle on a large-memory host, run
+`bash build/check-verifier-fixtures.sh bundle`. The Go test first builds
+the signed commit and supplies its chain, genesis, fee and coin root.
+The Rust example verifies these fields and each intermediate proof. It
+uses the release batch, root and shrink shapes with one active reveal
+and public test randomness. The parallel prover and the default-feature
+verifier are built separately. Neither slow command needs a running node,
+a wallet or a network transaction. Neither measures full-block capacity.
+
 Run the same checks as the verifier jobs from the repository root.
 
 ```sh
