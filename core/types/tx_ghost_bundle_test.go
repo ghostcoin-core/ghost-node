@@ -314,9 +314,18 @@ func TestGhostBundleTxGasAmortizesProofAndFitsMultiReveal(t *testing.T) {
 	}
 	for n := 1; n <= GhostBundleMaxReveals; n++ {
 		want := GhostRevealGas + uint64(n-1)*GhostBundlePerRevealGas
+		if got := GhostBundleGasCapacity(want); got != n {
+			t.Fatalf("gas %d permits %d bodies, want %d", want, got, n)
+		}
+		if got := GhostBundleGasCapacity(want - 1); got != n-1 {
+			t.Fatalf("gas %d permits %d bodies, want %d", want-1, got, n-1)
+		}
 		if got := GhostBundleGas(n); got != want {
 			t.Fatalf("count %d: gas %d, want %d", n, got, want)
 		}
+	}
+	if GhostBundleGasCapacity(0) != 0 || GhostBundleGasCapacity(^uint64(0)) != GhostBundleMaxReveals {
+		t.Fatal("capacity must respect the wire bound without wrapping")
 	}
 	if GhostBundleGas(1) != lone.Gas() {
 		t.Fatalf("count 1 gas %d, want lone reveal gas %d", GhostBundleGas(1), lone.Gas())

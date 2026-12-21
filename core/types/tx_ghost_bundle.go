@@ -35,9 +35,8 @@ import (
 //	version (2) | chain id (8) | count (2) | root proof (1,638,400) | count bodies of 586 bytes
 //
 // Like the reveals it has no sender, nonce or signature, and its consensus
-// checks are in core/ghostpriv. It is not a member of IsGhostReveal: no pool,
-// miner or RPC path takes it; a block processor applies it beside the
-// reveals.
+// checks are in core/ghostpriv. Its type is distinct from a lone reveal,
+// with separate admission, packing and processing paths.
 const (
 	// GhostBundleTxType is the type byte of a bundle.
 	GhostBundleTxType = 0x55
@@ -55,8 +54,8 @@ const (
 	// 380-byte note and its 16-byte remainder tag.
 	GhostBundleBodySize = 586
 
-	// GhostBundleMaxReveals is the largest count of a bundle, 44 batches of
-	// 32 reveals.
+	// GhostBundleMaxReveals is the wire decoder limit. Production root
+	// capacity and the gas limit of the block are separate bounds.
 	GhostBundleMaxReveals = 44 * 32
 
 	// GhostBundleFixedSize is the length of a bundle's payload without its
@@ -88,6 +87,17 @@ func GhostBundleGas(count int) uint64 {
 		return 0
 	}
 	return GhostRevealGas + uint64(count-1)*GhostBundlePerRevealGas
+}
+
+// GhostBundleGasCapacity is the maximum number of encoded reveal bodies
+// that can fit in the available gas. It is zero when even the first proof
+// cannot fit. Structural and proof checks remain mandatory.
+func GhostBundleGasCapacity(gas uint64) int {
+	if gas < GhostRevealGas {
+		return 0
+	}
+	count := 1 + (gas-GhostRevealGas)/GhostBundlePerRevealGas
+	return int(min(count, uint64(GhostBundleMaxReveals)))
 }
 
 // GhostBundleTx is the payload of a bundle, kept as its exact bytes.
@@ -149,7 +159,7 @@ func (tx *GhostBundleTx) chainID() *big.Int {
 func (tx *GhostBundleTx) accessList() AccessList { return nil }
 func (tx *GhostBundleTx) data() []byte           { return nil }
 
-// gas is count times G_PRIV, by the payload's count field.
+// gas includes the shared proof and the incremental body cost.
 func (tx *GhostBundleTx) gas() uint64 { return GhostBundleGas(tx.count()) }
 
 // The fees of a bundle are fields of its bodies; it has no gas price.

@@ -1067,21 +1067,11 @@ func (w *worker) applyPolicyAction(env *environment, tx *types.Transaction) (*ty
 	return receipt, nil
 }
 
-// applyBundle runs a private bundle (type 0x55) as block processing does,
-// through core.ApplyGhostBundle. If anything fails, state and gas pool are
-// reverted.
+// applyBundle uses the ordinary execution path plus the local burn floor.
+// A bundle that cannot cover its complete gas can be left out without
+// changing the running candidate block.
 func (w *worker) applyBundle(env *environment, tx *types.Transaction) (*types.Receipt, error) {
-	var (
-		snap = env.state.Snapshot()
-		gp   = env.gasPool.Gas()
-	)
-	receipt, err := core.ApplyGhostBundle(w.chainConfig, env.gasPool, env.state, env.header, w.chain, w.chain.Genesis().Hash(), common.Hash{}, tx, &env.header.GasUsed)
-	if err != nil {
-		env.state.RevertToSnapshot(snap)
-		env.gasPool.SetGas(gp)
-		return nil, err
-	}
-	return receipt, nil
+	return core.ApplyGhostBundleForPacking(w.chainConfig, env.gasPool, env.state, env.header, w.chain, w.chain.Genesis().Hash(), tx)
 }
 
 // applyReveal runs a reveal, the native transaction without an account, as
