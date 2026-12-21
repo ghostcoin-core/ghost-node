@@ -63,17 +63,17 @@ func newRestartEngine() *restartEngine {
 	return e
 }
 
-// openHistoryChain opens a hash-scheme chain on db that keeps a tree
-// history, as a node does.
-func openHistoryChain(t *testing.T, db ethdb.Database, engine *restartEngine) *core.BlockChain {
+// An offline import uses the same hash database without a running tree history.
+func openRestoreChain(t *testing.T, db ethdb.Database, engine *restartEngine, withHistory bool) *core.BlockChain {
 	t.Helper()
 	chain, err := core.NewBlockChain(db, core.DefaultCacheConfigWithScheme(rawdb.HashScheme), lookupGenesis(), nil, engine, vm.Config{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	history := ghosttree.NewHistory(db)
-	if err := chain.SetTreeHistory(history); err != nil {
-		t.Fatal(err)
+	if withHistory {
+		if err := chain.SetTreeHistory(ghosttree.NewHistory(db)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return chain
 }
@@ -83,19 +83,34 @@ func openHistoryChain(t *testing.T, db ethdb.Database, engine *restartEngine) *c
 // checks that the PIR restore server, reading the reopened chain's states,
 // serves the snapshot of the head's interval at once.
 func TestRestoreServerServesAfterRestart(t *testing.T) {
-	const head = 2*ghostpir.SnapshotInterval + 7
+	checkRestoreRestart(t, 2*ghostpir.SnapshotInterval+7, true)
+}
+
+// TestRestoreServerServesAfterImport stops a chain without tree history at
+// different distances from the anchor, including the longest possible tail.
+// Reopen with history and serve immediately, before importing another block.
+func TestRestoreServerServesAfterImport(t *testing.T) {
+	for _, head := range []uint64{2 * ghostpir.SnapshotInterval, 3*ghostpir.SnapshotInterval - 1, 9*ghostpir.SnapshotInterval - 2} {
+		t.Run(fmt.Sprint(head), func(t *testing.T) {
+			checkRestoreRestart(t, head, false)
+		})
+	}
+}
+
+func checkRestoreRestart(t *testing.T, head uint64, withHistory bool) {
+	t.Helper()
 	anchor := ghostpir.SnapshotNumber(head)
 
 	engine := newRestartEngine()
 	db := rawdb.NewMemoryDatabase()
-	chain := openHistoryChain(t, db, engine)
-	_, blocks, _ := core.GenerateChainWithGenesis(lookupGenesis(), engine, head, func(i int, b *core.BlockGen) {})
+	chain := openRestoreChain(t, db, engine, withHistory)
+	_, blocks, _ := core.GenerateChainWithGenesis(lookupGenesis(), engine, int(head), func(i int, b *core.BlockGen) {})
 	if i, err := chain.InsertChain(blocks); err != nil {
 		t.Fatalf("block %d not inserted: %v", blocks[i].NumberU64(), err)
 	}
 	chain.Stop()
 
-	chain = openHistoryChain(t, db, engine)
+	chain = openRestoreChain(t, db, engine, true)
 	defer chain.Stop()
 	if got := chain.CurrentBlock().Number.Uint64(); got != head {
 		t.Fatalf("reopened at block %d, want %d", got, head)
@@ -148,8 +163,13 @@ func TestRestoreServerServesAfterRestart(t *testing.T) {
 	if len(after) != int(head-anchor) {
 		t.Fatalf("%d blocks after the anchor, want %d", len(after), head-anchor)
 	}
-	for _, b := range after {
-		if b.Lookup == nil || b.Lookup.Digest() != *chain.GetHeaderByNumber(b.Number).LookupDigest {
+	for i, b := range after {
+		want := anchor + 1 + uint64(i)
+		header := chain.GetHeaderByNumber(want)
+		if b.Number != want || b.Hash != header.Hash() {
+			t.Fatalf("restore block %d does not match the canonical chain", want)
+		}
+		if b.Lookup == nil || b.Lookup.Digest() != *header.LookupDigest {
 			t.Fatalf("block %d served without its lookup lists", b.Number)
 		}
 	}

@@ -1072,7 +1072,7 @@ func (bc *BlockChain) unwindTreeHistory(hash common.Hash, number uint64) {
 }
 
 // commitRestoreStates writes to disk, on a clean stop of a hash-scheme chain
-// that keeps the tree history, the state after every block from the head's
+// with tree history or lookup fields, the state after every block from the
 // PIR snapshot anchor up to the head. The restore server builds its snapshot
 // from the anchor's state and serves the lookup lists of each later block
 // from that block's state; without them it could serve nothing after a
@@ -1080,13 +1080,19 @@ func (bc *BlockChain) unwindTreeHistory(hash common.Hash, number uint64) {
 // ghostpir.SnapshotInterval states, all still in memory, and most of their
 // nodes are shared with the head's.
 func (bc *BlockChain) commitRestoreStates(db *triedb.Database) {
-	if bc.treeHistory == nil {
+	// Offline imports do not attach a tree history. The next node opening
+	// their database still needs these states to serve the current interval.
+	tip := bc.CurrentBlock()
+	if bc.treeHistory == nil && !tip.HasLookupFields() {
 		return
 	}
-	head := bc.CurrentBlock().Number.Uint64()
+	head := tip.Number.Uint64()
 	from := ghostpir.SnapshotNumber(head)
 	log.Info("Writing restore server states to disk", "from", from, "to", head)
-	for number := from; number <= head; number++ {
+	// Count offsets so that the final increment cannot wrap the block number.
+	count := head - from + 1
+	for offset := uint64(0); offset < count; offset++ {
+		number := from + offset
 		header := bc.GetHeaderByNumber(number)
 		if header == nil {
 			log.Error("Restore server state not written: header missing", "number", number)
