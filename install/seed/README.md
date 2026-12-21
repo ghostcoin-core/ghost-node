@@ -97,7 +97,13 @@ In reset mode:
 
 ### Automatic non-destructive rollback
 
-When any restarted unit crashes, fails to open IPC, triggers an unexpected
+A stale service on a previously confirmed release can be restarted without
+changing the installed binary. If that restart fails, the updater reports
+the failure and keeps the confirmed release in place. The failed service
+stays stopped for inspection. Any data directory it moved aside during
+the restart is restored, preserving the failed one separately.
+
+During activation, when a restarted unit crashes, fails to open IPC, triggers an unexpected
 genesis reset without `--allow-reset`, or fails post-reset verification, the
 updater:
 
@@ -109,14 +115,37 @@ updater:
 4. Restores `/opt/ghost-seed/bin/geth.previous` to `/opt/ghost-seed/bin/geth`.
 5. Starts the affected units again and exits non-zero.
 
+The release record is the highest approved build and its installer and
+executable digests. The marker `activating` or `recovering` requires
+local recovery before any network request. The updater records
+`pending` after local restoration and all service start attempts. A failed
+health check is reported even after restoration. It does not prevent
+retrying an approved upgrade. The
+marker and the full unit list mean
+the rollout still needs to pass all its health checks. If unit membership
+changes during an interrupted rollout, reconcile the recorded group with
+the service manager before retrying. A pending approval also records each
+original chain directory by device and inode. After an interrupted reset
+the updater restores the matching directories and the verified backup
+before another activation. It refuses recovery if a recorded directory
+cannot be found. A pending release never replaces the last
+working backup. The minimum stays in place through recovery. A restored older
+executable makes the update due again. Retry the exact approved release or
+a higher co-signed release. Keep the previous executable and its verified
+record available during retries.
+
 ### Manual rollback
 
 `/opt/ghost-seed/bin/geth.previous` is retained after every successful update
-(overwritten on the next update). To roll back manually:
+until a newer release passes the rollout checks and another update begins.
+Compare the backup with the saved release record and independently verified
+archive before restoring it. Keep the backup and approval files in place.
+To roll back manually:
 
 ```sh
 sudo systemctl stop ghost-miner 'ghost-seed@*'
-sudo mv -f /opt/ghost-seed/bin/geth.previous /opt/ghost-seed/bin/geth
+sudo cp -p /opt/ghost-seed/bin/geth.previous /opt/ghost-seed/bin/geth.restore
+sudo mv -f /opt/ghost-seed/bin/geth.restore /opt/ghost-seed/bin/geth
 # If rolling back a genesis reset, also move each node's new chaindata aside
 # and move its chaindata.old-* directory back to chaindata before starting.
 sudo systemctl start 'ghost-seed@*' ghost-miner
