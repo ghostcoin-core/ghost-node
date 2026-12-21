@@ -280,28 +280,33 @@ func checkRootVerifiers(t *testing.T, doc string) {
 // msFigure finds a time in milliseconds in the text.
 var msFigure = regexp.MustCompile(`(\d[\d,.]*)\s*ms\b`)
 
-// checkRootTime checks that the root verification time is stated against the
-// budget of spec 07 and that no time is given until one is measured.
+// checkRootTime pins the linked bundle measurement and its scope. The
+// unlinked default and stub cannot supply timings for proof verification.
 func checkRootTime(t *testing.T, doc string) {
 	where := privateDoc + ", Root verification time"
 	s := section(t, privateDoc, doc, "## Root verification time")
 	requireAll(t, where, s,
-		"Spec 07, section 4",
-		"a budget of 3,000 ms to verify the four root proofs of a block",
-		"No verification time is recorded against it yet",
-		"measured on named hardware, with the real linked verifier, over real root proofs",
-		"the stub verifier above checks one hash and times nothing of a proof",
-		"a real Poseidon2 shrink proof",
-		"the benchmark is blocked",
-		"no time, measured or estimated",
+		"Measured on 2026-12-21 UTC on one DGX Spark with 20 Arm cores (10 Cortex-X925 and 10 Cortex-A725)",
+		"The linked node verifier took **166 ms median and 194 ms worst** for four sequential root verifications per round",
+		"All ten measured rounds fit the 3,000 ms budget in spec 07 section 4",
+		"One successful verification preceded the timed rounds",
+		"process high-water mark",
+		"First batch of 8 reveals | 465.2 s | 1,949,271 | 49.04 GiB",
+		"Root over 29 chained batches | 833.0 s | 2,006,415 | 73.19 GiB",
+		"Shrink of that root | 114.8 s | 1,113,072 | 73.19 GiB",
+		"reused the same eight synthetic reveal proofs in each batch",
+		"production bundle key and verified the same padded proof ("+comma(ghostpriv.ProofSize)+" bytes) and 232 ordered inputs four times per round",
+		"The public root and stub are outside this measurement",
+		"leaves open the cost of four distinct proofs, processing a whole block",
+		"TestLinkedRootVerifierTiming",
 	)
-	for _, m := range msFigure.FindAllStringSubmatch(s, -1) {
-		if m[1] != "3,000" {
-			t.Errorf("%s gives a time of %s ms, but no time is measured yet", where, m[1])
-		}
+	if got, want := msFigure.FindAllString(s, -1), []string{"166 ms", "194 ms", "3,000 ms"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%s lists %v, want only the measured median, worst and budget %v", where, got, want)
 	}
-	if strings.Contains(strings.ToLower(s), "| measured") {
-		t.Errorf("%s holds a table of measured times, but no real root proof exists to time", where)
+	for _, obsolete := range []string{"No verification time is recorded", "the benchmark is blocked", "no time, measured or estimated"} {
+		if strings.Contains(s, obsolete) {
+			t.Errorf("%s still reports %q", where, obsolete)
+		}
 	}
 }
 
