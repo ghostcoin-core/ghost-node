@@ -108,7 +108,10 @@ func loadConfig(file string, cfg *gethConfig) error {
 	if _, ok := err.(*toml.LineError); ok {
 		err = errors.New(file + ", " + err.Error())
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return cfg.Eth.CheckInterpreters()
 }
 
 func defaultNodeConfig() node.Config {
@@ -275,10 +278,6 @@ func applyMetricConfig(ctx *cli.Context, cfg *gethConfig) {
 
 func deprecated(field string) bool {
 	switch field {
-	case "ethconfig.Config.EVMInterpreter":
-		return true
-	case "ethconfig.Config.EWASMInterpreter":
-		return true
 	case "ethconfig.Config.TrieCleanCacheJournal":
 		return true
 	case "ethconfig.Config.TrieCleanCacheRejournal":
