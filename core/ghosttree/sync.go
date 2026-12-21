@@ -55,8 +55,8 @@ type RecordsFunc func(header *types.Header) ([]Record, error)
 
 // blockID is a block of a branch the history moves along.
 type blockID struct {
-	number       uint64
-	hash, parent common.Hash
+	number uint64
+	hash   common.Hash
 }
 
 func (h *History) readHead() (uint64, common.Hash, bool, error) {
@@ -89,13 +89,13 @@ func writeHead(w ethdb.KeyValueWriter, number uint64, hash common.Hash) error {
 
 // Sync makes the history hold the records of head's ancestry, and nothing
 // else: it reverts, newest first, the blocks of the stored head's branch above
-// the common ancestor and applies, oldest first, those of head's branch, each
-// block in one write together with the new head. A store without a head, or
-// one that does not fit the stored headers, is cleared and built again from
-// genesis, so a node with an existing chain gets its history on the first
-// call. The headers of both branches must be in the database. If records
-// fails for a block, the history stays at its parent and the error is
-// returned.
+// the common ancestor and applies the incoming branch oldest first. Every
+// write stores a complete prefix with its head. Consecutive blocks without
+// records may share a write. A store without a head, or one that does not fit
+// the stored headers, is cleared and built again from genesis. The headers
+// of both branches must be in the database. If records fails for a block,
+// Sync commits through its parent and returns the error, unless that write
+// itself fails.
 func (h *History) Sync(head *types.Header, records RecordsFunc) error {
 	if err := h.p.pageable(); err != nil {
 		return err
@@ -115,7 +115,8 @@ func (h *History) Sync(head *types.Header, records RecordsFunc) error {
 }
 
 func (h *History) sync(head *types.Header, records RecordsFunc, rebuild bool) error {
-	var revert, apply []blockID
+	tip := blockID{head.Number.Uint64(), head.Hash()}
+	var first uint64
 	if !rebuild {
 		number, hash, ok, err := h.readHead()
 		switch {
@@ -142,124 +143,186 @@ func (h *History) sync(head *types.Header, records RecordsFunc, rebuild bool) er
 		if err := h.checkLayout(); err != nil {
 			return fmt.Errorf("%w: %w", errStaleHistory, err)
 		}
-		if hash == head.Hash() {
+		old := blockID{number, hash}
+		if old == tip {
 			return nil
 		}
-		if revert, apply, err = h.plan(number, hash, head); err != nil {
-			return err
+		// Normal growth already supplies the link to the current head.
+		// Still verify both stored headers, each just once.
+		if tip.number > 0 && number == tip.number-1 && head.ParentHash == hash {
+			if _, err := h.header(number, hash); err != nil {
+				return fmt.Errorf("%w: %w", errStaleHistory, err)
+			}
+			return h.applyRange(tip.number, tip, records)
 		}
-	} else {
-		if err := h.reset(); err != nil {
-			return err
-		}
-		var err error
-		if apply, err = h.ancestry(head); err != nil {
-			return err
-		}
-	}
-	for _, b := range revert {
-		batch := h.db.NewBatch()
-		if err := h.revertBlock(batch, b.hash); err != nil {
-			return fmt.Errorf("%w: revert block %d: %w", errStaleHistory, b.number, err)
-		}
-		if err := writeHead(batch, b.number-1, b.parent); err != nil {
-			return err
-		}
-		if err := batch.Write(); err != nil {
-			return err
-		}
-	}
-	for i := len(apply) - 1; i >= 0; i-- {
-		b := apply[i]
-		header := rawdb.ReadHeader(h.db, b.hash, b.number)
-		if header == nil {
-			return fmt.Errorf("tree history: header %d %x missing", b.number, b.hash)
-		}
-		recs, err := records(header)
+		fork, err := h.commonAncestor(old, tip)
 		if err != nil {
-			return fmt.Errorf("tree history: records of block %d %x: %w", b.number, b.hash, err)
-		}
-		batch := h.db.NewBatch()
-		if err := h.applyBlock(batch, b.hash, b.number, recs); err != nil {
-			return fmt.Errorf("%w: apply block %d: %w", errStaleHistory, b.number, err)
-		}
-		if err := writeHead(batch, b.number, b.hash); err != nil {
 			return err
 		}
-		if err := batch.Write(); err != nil {
+		for old.number > fork {
+			header, err := h.header(old.number, old.hash)
+			if err != nil {
+				return err
+			}
+			batch := h.db.NewBatch()
+			if err := h.revertBlock(batch, old.hash); err != nil {
+				return fmt.Errorf("%w: revert block %d: %w", errStaleHistory, old.number, err)
+			}
+			old = blockID{old.number - 1, header.ParentHash}
+			if err := commitHead(batch, old); err != nil {
+				return err
+			}
+		}
+		if fork == tip.number {
+			return nil
+		}
+		first = fork + 1
+	} else if err := h.reset(); err != nil {
+		return err
+	}
+	return h.applyRange(first, tip, records)
+}
+
+// header checks the requested link even when a local store supplied the bytes.
+func (h *History) header(number uint64, hash common.Hash) (*types.Header, error) {
+	header := rawdb.ReadHeader(h.db, hash, number)
+	if header == nil || header.Number == nil || !header.Number.IsUint64() || header.Number.Uint64() != number || header.Hash() != hash {
+		return nil, fmt.Errorf("tree history: header %d %x missing or inconsistent", number, hash)
+	}
+	return header, nil
+}
+
+// commonAncestor walks each branch with one cursor, without retaining a list
+// for either one. A missing old branch can require a rebuild. A missing
+// incoming link must not cause a reset of a readable history.
+func (h *History) commonAncestor(old, cur blockID) (uint64, error) {
+	for old != cur {
+		if old.number >= cur.number {
+			if old.number == 0 {
+				return 0, fmt.Errorf("%w: branches with different genesis blocks", errStaleHistory)
+			}
+			header, err := h.header(old.number, old.hash)
+			if err != nil {
+				return 0, fmt.Errorf("%w: %w", errStaleHistory, err)
+			}
+			old = blockID{old.number - 1, header.ParentHash}
+		} else {
+			header, err := h.header(cur.number, cur.hash)
+			if err != nil {
+				return 0, err
+			}
+			cur = blockID{cur.number - 1, header.ParentHash}
+		}
+	}
+	if _, err := h.header(old.number, old.hash); err != nil {
+		return 0, fmt.Errorf("%w: %w", errStaleHistory, err)
+	}
+	return old.number, nil
+}
+
+// historyWindow bounds both the number of endpoints per level of a walk
+// and the number of empty rollback entries committed with a single head.
+const historyWindow = 256
+
+// walk visits [first, tip] in ascending order using parent links alone.
+// Split from the newest end, retaining only each subrange's last hash.
+// The first range may be short. Each child's span (last minus first) is
+// at most the parent's divided by 256, so at most eight levels store
+// hashes for any uint64 height. Single-block updates need no split.
+func (h *History) walk(first uint64, tip blockID, visit func(blockID) error) error {
+	if first == tip.number {
+		return visit(tip)
+	}
+	span := tip.number - first
+	width := span/historyWindow + 1
+	splits := int(span / width)
+	var ends [historyWindow]common.Hash
+	for i := splits; i > 0; i-- {
+		ends[i] = tip.hash
+		for j := uint64(0); j < width; j++ {
+			header, err := h.header(tip.number, tip.hash)
+			if err != nil {
+				return err
+			}
+			tip = blockID{tip.number - 1, header.ParentHash}
+		}
+	}
+	ends[0] = tip.hash
+	for i := 0; i <= splits; i++ {
+		if i != 0 {
+			first = tip.number + 1
+			tip.number += width
+			tip.hash = ends[i]
+		}
+		if err := h.walk(first, tip, visit); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// header returns a stored header, errStaleHistory if it is missing.
-func (h *History) header(number uint64, hash common.Hash) (*types.Header, error) {
-	header := rawdb.ReadHeader(h.db, hash, number)
-	if header == nil {
-		return nil, fmt.Errorf("%w: header %d %x missing", errStaleHistory, number, hash)
+func commitHead(batch ethdb.Batch, tip blockID) error {
+	if err := writeHead(batch, tip.number, tip.hash); err != nil {
+		return err
 	}
-	return header, nil
+	return batch.Write()
 }
 
-func idOf(header *types.Header) blockID {
-	return blockID{header.Number.Uint64(), header.Hash(), header.ParentHash}
-}
-
-// plan walks the stored head's branch and head's branch down to their common
-// ancestor and returns the blocks to revert and to apply, newest first.
-func (h *History) plan(number uint64, hash common.Hash, head *types.Header) (revert, apply []blockID, err error) {
-	old, err := h.header(number, hash)
+// Empty blocks do not depend on earlier uncommitted records. Retain a
+// rollback entry for each, then commit the group and its last head in one
+// write. A block with records must read a committed prefix, as before.
+func (h *History) applyRange(first uint64, tip blockID, records RecordsFunc) error {
+	var pending ethdb.Batch
+	var last blockID
+	var count int
+	flush := func() error {
+		if pending == nil {
+			return nil
+		}
+		err := commitHead(pending, last)
+		pending, count = nil, 0
+		return err
+	}
+	err := h.walk(first, tip, func(b blockID) error {
+		header, err := h.header(b.number, b.hash)
+		if err != nil {
+			return err
+		}
+		recs, err := records(header)
+		if err != nil {
+			// Preserve the prefix through the parent, unless its write failed.
+			if writeErr := flush(); writeErr != nil {
+				return writeErr
+			}
+			return fmt.Errorf("tree history: records of block %d %x: %w", b.number, b.hash, err)
+		}
+		if len(recs) == 0 {
+			if pending == nil {
+				pending = h.db.NewBatch()
+			}
+			if err := rawdb.WriteGhostTreeBlock(pending, b.hash, encodeBlock(b.number, nil)); err != nil {
+				return err
+			}
+			last = b
+			count++
+			if count == historyWindow {
+				return flush()
+			}
+			return nil
+		}
+		if err := flush(); err != nil {
+			return err
+		}
+		batch := h.db.NewBatch()
+		if err := h.applyBlock(batch, b.hash, b.number, recs); err != nil {
+			return fmt.Errorf("%w: apply block %d: %w", errStaleHistory, b.number, err)
+		}
+		return commitHead(batch, b)
+	})
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	cur := head
-	step := func(x *types.Header) (*types.Header, error) {
-		if x.Number.Uint64() == 0 {
-			return nil, fmt.Errorf("%w: branches with different genesis blocks", errStaleHistory)
-		}
-		return h.header(x.Number.Uint64()-1, x.ParentHash)
-	}
-	for old.Number.Uint64() > cur.Number.Uint64() {
-		revert = append(revert, idOf(old))
-		if old, err = step(old); err != nil {
-			return nil, nil, err
-		}
-	}
-	for cur.Number.Uint64() > old.Number.Uint64() {
-		apply = append(apply, idOf(cur))
-		if cur, err = step(cur); err != nil {
-			return nil, nil, err
-		}
-	}
-	for old.Hash() != cur.Hash() {
-		revert = append(revert, idOf(old))
-		apply = append(apply, idOf(cur))
-		if old, err = step(old); err != nil {
-			return nil, nil, err
-		}
-		if cur, err = step(cur); err != nil {
-			return nil, nil, err
-		}
-	}
-	return revert, apply, nil
-}
-
-// ancestry returns head and every ancestor down to genesis, newest first.
-func (h *History) ancestry(head *types.Header) ([]blockID, error) {
-	blocks := make([]blockID, 0, head.Number.Uint64()+1)
-	for cur := head; ; {
-		blocks = append(blocks, idOf(cur))
-		n := cur.Number.Uint64()
-		if n == 0 {
-			return blocks, nil
-		}
-		parent := rawdb.ReadHeader(h.db, cur.ParentHash, n-1)
-		if parent == nil {
-			return nil, fmt.Errorf("tree history: header %d %x missing", n-1, cur.ParentHash)
-		}
-		cur = parent
-	}
+	return flush()
 }
 
 // checkLayout decodes the first record of every stored kind, which a history
