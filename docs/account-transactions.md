@@ -654,7 +654,8 @@ failure makes the block invalid too:
 4. the binding carries the registered ML-DSA key hash
    (`ErrPublicKeyIdentity`). The declared scheme must match the recorded
    ML-DSA scheme and remain eligible at the current block
-   (`ErrPublicKeyScheme`). See `ghostpriv.CheckBindingForBlock`;
+   (`ErrPublicKeyScheme`). Under `ghostpriv.CheckBindingForBlock`,
+   an account must register its key before it sends a binding transaction.
 5. the binding's transaction hash is the one the node computes
    (`ErrPublicRootBinding`);
 6. the node's binding is the next one the root proved
