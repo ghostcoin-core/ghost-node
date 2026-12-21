@@ -367,6 +367,38 @@ func TestOfflinePublication(t *testing.T) {
 	signed[len(signed)-1] ^= 1
 	write(installer+".root.sig", signed)
 	run(true)
+	for _, extra := range []string{"other", ".hidden", "SHA256SUMS", "install.sh.sig"} {
+		path := filepath.Join(dist, extra)
+		write(path, []byte("extraneous"))
+		run(false)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Keep the same name, count and content, but change the file type.
+	launcher := filepath.Join(dist, "install.cmd")
+	saved := filepath.Join(root, "standalone")
+	if err := os.Rename(launcher, saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(saved, launcher); err != nil {
+		t.Fatal(err)
+	}
+	run(false)
+	if err := os.Remove(launcher); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(launcher, 0700); err != nil {
+		t.Fatal(err)
+	}
+	run(false)
+	if err := os.Remove(launcher); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(saved, launcher); err != nil {
+		t.Fatal(err)
+	}
+	run(true)
 	for _, ext := range []string{"ps1", "cmd"} {
 		path := filepath.Join(dist, "install."+ext)
 		write(path, []byte("other launcher"))
