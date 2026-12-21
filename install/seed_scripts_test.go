@@ -191,6 +191,7 @@ type seedHarness struct {
 	mockBin     string
 	keyFile     string
 	keyB64      string
+	rootSigner  *signer
 	caFile      string
 	gitRepo     string
 	server      *httptest.Server
@@ -253,6 +254,9 @@ func newSeedHarness(t *testing.T, units []string, releaseTag string, releaseBuil
 	h.keyB64 = base64.StdEncoding.EncodeToString(pubDER)
 	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
 	h.writeFile(h.keyFile, pubPEM, 0644)
+	h.rootSigner = newSigner(t)
+	h.writeFile(filepath.Join(h.root, "update-root.pub"), []byte(h.rootSigner.pem(t)), 0644)
+	h.writeFile(filepath.Join(h.root, "ghost-verify"), builtVerifier(t), 0755)
 
 	// Create local bare git repo with the release tag pointing to a real commit.
 	h.gitRepo, h.newCommit = h.createGitRepoWithTag(releaseTag)
@@ -426,6 +430,7 @@ openssl pkeyutl -verify -pubin -inkey "$1" -rawin -in "$2" -sigfile "$3" >/dev/n
 	if releaseBuild != "" {
 		fmt.Fprintf(&installBuf, "release_build=%s\n", releaseBuild)
 	}
+	fmt.Fprintf(&installBuf, "update_root=%s\nupdate_issued=%d\n", strings.Split(h.rootSigner.pem(h.t), "\n")[1], time.Now().Unix()-60)
 	fmt.Fprintf(&installBuf, "-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n", h.keyB64)
 	fmt.Fprintf(&installBuf, "%s %s\n", platform, verifierSum)
 	fmt.Fprintf(&installBuf, "%s %s\n", asset, archiveSum)
@@ -436,6 +441,7 @@ openssl pkeyutl -verify -pubin -inkey "$1" -rawin -in "$2" -sigfile "$3" >/dev/n
 
 	h.releaseFile["install.sh"] = installBytes
 	h.releaseFile["install.sh.sig"] = installSig
+	h.releaseFile["install.sh.root.sig"] = h.rootSigner.sign(installBytes)
 	h.releaseFile[verifierName] = verifierBytes
 	h.releaseFile[asset] = archiveBytes
 	h.releaseFile[asset+".sig"] = archiveSig
@@ -668,6 +674,8 @@ func (h *seedHarness) env(extra ...string) []string {
 		"GHOST_SEED_GIT_REPO=" + h.gitRepo,
 		"GHOST_SEED_CA_FILE=" + h.caFile,
 		"GHOST_SEED_KEY=" + h.keyFile,
+		"GHOST_SEED_UPDATE_ROOT=" + filepath.Join(h.root, "update-root.pub"),
+		"GHOST_SEED_AUTHORIZER=" + filepath.Join(h.root, "ghost-verify"),
 		"GHOST_SEED_KEY_B64=" + h.keyB64,
 		"GHOST_SEED_BIN=" + h.binDir,
 		"GHOST_SEED_GETH=" + h.gethPath,
@@ -738,7 +746,7 @@ func TestSeedUpdateRollbackOnUnexpectedResetWithoutFlag(t *testing.T) {
 		t.Fatalf("expected rollback log, got:\n%s", out)
 	}
 
-	// Verify old geth was restored and geth.previous was consumed by rollback.
+	// Restore through a copy and preserve the verified backup through recovery.
 	gethBytes, err := os.ReadFile(h.gethPath)
 	if err != nil {
 		t.Fatal(err)
@@ -746,8 +754,9 @@ func TestSeedUpdateRollbackOnUnexpectedResetWithoutFlag(t *testing.T) {
 	if !strings.Contains(string(gethBytes), "OLD_GETH") {
 		t.Fatalf("expected old geth to be restored after rollback, got:\n%s", gethBytes)
 	}
-	if _, err := os.Stat(filepath.Join(h.binDir, "geth.previous")); !os.IsNotExist(err) {
-		t.Fatalf("expected geth.previous to be moved back to geth on rollback")
+	if readFile(t, filepath.Join(h.binDir, "geth.previous")) != string(gethBytes) ||
+		readFile(t, h.stateFile+".previous") != "v0.1.0\n" {
+		t.Fatal("rollback lost its recovery pair")
 	}
 
 	// Verify pre-reset chaindata was restored intact.
@@ -893,13 +902,99 @@ func TestSeedUpdateAllowResetClusterRollout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(string(stateBytes)) != "v0.2.0" {
-		t.Fatalf("RELEASE = %q, want v0.2.0", strings.TrimSpace(string(stateBytes)))
+	if want := "v0.2.0 " + seedSHA256Hex(h.releaseFile["install.sh"]) + " " + seedSHA256Hex(gethBytes); strings.TrimSpace(string(stateBytes)) != want {
+		t.Fatalf("RELEASE = %q, want %q", strings.TrimSpace(string(stateBytes)), want)
 	}
 
 	// --check after update reports already up to date (exit 0).
 	if checkOut, checkCode := h.runUpdater("--check"); checkCode != 0 {
 		t.Fatalf("--check after update exited %d, want 0\noutput:\n%s", checkCode, checkOut)
+	}
+}
+
+func TestSeedUpdateNeedsDurableRecordBeforeReplacingBinary(t *testing.T) {
+	h := newSeedHarness(t, []string{"ghost-seed@1"}, "v0.2.0", "2000")
+	h.writeFile(h.stateFile, []byte("v0.1.0\n"), 0644)
+	// A directory in place of the staging file causes a write failure
+	// even for a privileged runner.
+	if err := os.Mkdir(h.stateFile+".new", 0700); err != nil {
+		t.Fatal(err)
+	}
+	before := readFile(t, h.gethPath)
+	out, code := h.runUpdater()
+	if code == 0 || !strings.Contains(out, "could not write approved release") ||
+		readFile(t, h.gethPath) != before || readFile(t, h.stateFile) != "v0.1.0\n" {
+		t.Fatalf("receipt failure: %d %s", code, out)
+	}
+}
+
+func TestSeedUpdateRequiresIndependentApproval(t *testing.T) {
+	for _, file := range []string{"install.sh.sig", "install.sh.root.sig"} {
+		t.Run(file, func(t *testing.T) {
+			h := newSeedHarness(t, []string{"ghost-seed@1"}, "v0.2.0", "2000")
+			h.writeFile(h.stateFile, []byte("v0.1.0\n"), 0644)
+			h.releaseFile[file] = newSigner(t).sign(h.releaseFile["install.sh"])
+			before := readFile(t, h.gethPath)
+			out, code := h.runUpdater()
+			if code == 0 || !strings.Contains(out, "lacks a current independent approval") {
+				t.Fatalf("expected approval refusal, got %d: %s", code, out)
+			}
+			if readFile(t, h.gethPath) != before || readFile(t, h.stateFile) != "v0.1.0\n" {
+				t.Fatal("an unapproved release changed the seed")
+			}
+		})
+	}
+}
+
+func TestSeedSameCommitRequiresApprovedBytes(t *testing.T) {
+	h := newSeedHarness(t, []string{"ghost-seed@1"}, "v0.2.0", "2000")
+	approved := []byte(h.makeFakeGethScript(h.newCommit, "NEW_GETH"))
+	receipt := "v0.2.0 " + seedSHA256Hex(h.releaseFile["install.sh"]) + " " + seedSHA256Hex(approved)
+	h.writeFile(h.stateFile, []byte(receipt+"\n"), 0644)
+	h.writeFile(h.gethPath, []byte(h.makeFakeGethScript(h.newCommit, "OLD_GETH")), 0755)
+	exeLink := filepath.Join(h.procDir, "1000", "exe")
+	if err := os.Remove(exeLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(h.gethPath, exeLink); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := h.runUpdater("--check"); code != 3 {
+		t.Fatalf("uncommitted binary reported current: %d %s", code, out)
+	}
+	h.writeFile(h.gethPath, approved, 0755)
+	if out, code := h.runUpdater("--check"); code != 0 {
+		t.Fatalf("approved binary not current: %d %s", code, out)
+	}
+}
+
+func TestSeedRefusesUnverifiedRollbackAfterInterruption(t *testing.T) {
+	h := newSeedHarness(t, []string{"ghost-seed@1"}, "v0.2.0", "2000")
+	approved := []byte(h.makeFakeGethScript(h.newCommit, "NEW_GETH"))
+	receipt := "v0.2.0 " + seedSHA256Hex(h.releaseFile["install.sh"]) + " " + seedSHA256Hex(approved)
+	h.writeFile(h.stateFile, []byte(receipt+"\n"), 0644)
+	h.writeFile(filepath.Join(h.simDir, "scenario"), []byte("crash_ipc\n"), 0644)
+	before := readFile(t, h.gethPath)
+	out, code := h.runUpdater()
+	if code == 0 || !strings.Contains(out, "no verified previous executable") ||
+		readFile(t, h.gethPath) != before || readFile(t, h.stateFile) != receipt+"\n" {
+		t.Fatalf("unsafe rollback source: %d %s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(h.binDir, "geth.previous")); !os.IsNotExist(err) {
+		t.Fatal("unmatched geth was saved for rollback")
+	}
+}
+
+func TestSeedReplacementRequiresSameApprovedInstaller(t *testing.T) {
+	h := newSeedHarness(t, []string{"ghost-seed@1"}, "v0.2.0", "2000")
+	for _, record := range []string{"v0.2.0", "v0.2.0 " + strings.Repeat("0", 64) + " " + strings.Repeat("1", 64)} {
+		h.writeFile(h.stateFile, []byte(record+"\n"), 0644)
+		before := readFile(t, h.gethPath)
+		out, code := h.runUpdater()
+		if code == 0 || !strings.Contains(out, "requires the same approved installer") ||
+			readFile(t, h.gethPath) != before || readFile(t, h.stateFile) != record+"\n" {
+			t.Fatalf("same build replacement: %d %s", code, out)
+		}
 	}
 }
 

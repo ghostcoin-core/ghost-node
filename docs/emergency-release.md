@@ -1,122 +1,130 @@
-# Releases and the emergency release procedure
+# Releases and emergency updates
 
-This is how the Ghost node is released, and how a security fix that cannot
-wait for the normal flow of pull requests ships: for example a critical fix to
-consensus, peer-to-peer or RPC handling found by a report or by the upstream
-triage in [SECURITY-BACKPORTS.md](../SECURITY-BACKPORTS.md). An emergency
-release is an ordinary release cut sooner; it follows the same steps and the
-same checks.
+A fix that cannot wait follows the same approval process as every other
+release. Prepare sensitive changes in a private security advisory fork,
+obtain independent review, and follow [the backport policy](../SECURITY-BACKPORTS.md)
+for upstream fixes. A merge to `main` does not publish a release.
 
-## What a release is
+## Before the first co-signed release
 
-A release is a GitHub release of ghostcoin-core/ghost-node, built and signed
-by [.github/workflows/release.yml](../.github/workflows/release.yml) when a tag
-of the form `vMAJOR.MINOR.PATCH` is pushed (each part a number from 0 to 999,
-without leading zeros). It is marked latest.
+**Activation is pending while `update_root=UNCONFIGURED`.** The workflow stops
+before signing. Existing releases and existing installations still follow
+their original policy. This procedure covers numbered Linux and macOS node
+installers and the seed updater. Windows node installation stays disabled.
 
-A merge to `main` publishes nothing. Merges run the repository's checks
-(typecheck, build, unit tests and the Ethereum fixture tests), which `main`
-requires before a pull request can merge.
+Keep an Ed25519 approval key under independent, offline custody, separate
+from the release signer, build machines, hosting accounts and repository
+administrators. Keep a tested recovery copy offline. Never upload the private
+key to the build system. Review and publish only the public key in the
+`update_root` line in `install/install.sh`, as single-line base64 of its DER
+SubjectPublicKeyInfo. Distribute its fingerprint by a separate authenticated
+channel. The two keys must differ. Set up the release environment to restrict
+access to approved tags and independent reviewers. Require two-factor
+authentication for organization members. Check these settings separately.
 
-Every installed node runs its update script once a day. The update downloads
-the latest release's `install.sh` and its signature, checks the signature
-against the release key pinned in the node's own copy, and only then runs it.
-So a published release reaches every node that has updates on within about a
-day. That is why publishing needs a person's approval, below.
+For a first install or migration, authenticate the public key, the expected
+release and a local copy of `ghost-verify` independently. For example, build
+the checker from a previously reviewed, authenticated checkout with
+`go build -o ghost-verify ./install/verify`. Download `install.sh`,
+`install.sh.sig` and `install.sh.root.sig` as files in a private directory.
+With a trusted checker on the path and the independent public key in
+`update-root.pub`, check the exact installer before executing it.
 
-## Build numbers: no downgrades
+```sh
+root=$(openssl pkey -pubin -in update-root.pub -outform DER | openssl base64 -A) &&
+  ghost-verify --approve "$root" ./install.sh > approved-release.pub
+```
 
-Each release's `install.sh` carries a build number, written in by the release
-before the script is signed, so the signature covers it. The number is
-`MAJOR*1000000 + MINOR*1000 + PATCH` of the tag: `v1.2.3` is build 1002003.
-
-- The publish job refuses a tag whose build number is not higher than the
-  latest release's.
-- An installed node records the build number it runs in
-  `~/.ghost-node/release-build`. Its update refuses a latest release whose
-  signed `install.sh` carries a lower number, or none (a script from before
-  build numbers), and changes nothing. An older signed release put back as
-  latest is therefore never installed as a downgrade.
-- The same signed `install.sh` pins the SHA-256 of its own release's archive
-  for each Linux and macOS platform, so a validly signed archive of an older
-  release swapped into a newer release is refused too.
-- After a successful update the node's update script is replaced by the new
-  release's installer, so a node picks up newer checks as it updates.
-
-A node can still be moved to an older release by hand: running an older
-release's install line is an install, not an update, and is the operator's
-choice.
+Only proceed on success. Check the signed build against the expected release,
+then run that same file with `sh ./install.sh`. A script fetched directly into
+a shell can run before it tries to check itself. A key obtained solely from
+the download site or the previous single signer cannot establish independent
+trust. Enroll older installations through this same verified first-install
+process. An automatic update refuses to enroll a missing authority.
+For seeds, provision the local checker and public key as described in
+[the seed guide](../install/seed/README.md).
 
 ## How a release is cut
 
-1. The change is merged into `main` through a pull request whose checks
-   passed. For a fix that must stay private until it ships, it is prepared in a
-   private GitHub security advisory fork of ghostcoin-core/ghost-node, and a
-   backport of an upstream change is reviewed by a different AI model from the
-   one that prepared it, before it is merged.
-2. A maintainer reads the change and its review, picks the next version, and
-   pushes a tag on the merged commit of `main`:
+1. Review the change and checks on the merged commit. Tag it
+   `vMAJOR.MINOR.PATCH`, with each component from 0 to 999 and no leading
+   zeros. Build number `MAJOR*1000000 + MINOR*1000 + PATCH` must be positive
+   and greater than every published release. Never reuse a version.
+2. The [release workflow](../.github/workflows/release.yml) builds the tag.
+   Preparation pins the platform checkers and archives by SHA-256, embeds
+   the build and UTC issue time, and saves the exact candidate artifact.
+   Verify the tag, commit, artifact ID and installer digest for this attempt.
+3. The offline reviewer independently checks the source, release public key,
+   URL, version, issue time, checker and archive hashes against clean
+   rebuilds. Compare the entire installer to the reviewed template with
+   those substitutions. Check the exact bytes, including the outer shell.
+   Refuse unexplained differences. Sign that file once with the offline
+   authority. Use a raw 64-byte Ed25519 detached signature.
+4. Transfer only that signature as one line of base64 to the protected
+   `release` environment setting `GHOST_UPDATE_APPROVAL_B64` before the
+   deployment is approved. The approval is public. It is bound to exactly
+   one installer, including its issue time. A new candidate needs fresh
+   review and approval. Overlapping releases must be serialized.
+5. The independent environment reviewer checks the tag and candidate, then
+   approves the matching run. Publication checks the tag on `main`, build
+   order and offline approval against the reviewed source and downloaded
+   candidate before using `GHOST_RELEASE_SIGNING_KEY`. The online signer
+   produces a separate raw `.sig` for each file. The published assets
+   include `install.sh.root.sig` and `SHA256SUMS`. Verify the published
+   bytes independently. Remove the spent approval from the environment.
 
-       git fetch origin main
-       git tag -a v1.2.3 -m "Ghost node v1.2.3" origin/main
-       git push origin v1.2.3
+## What installed nodes enforce
 
-3. The Release workflow builds every archive, installer and checker for the
-   tag. Its sign and publish job waits for approval in the `release`
-   environment.
-4. A required reviewer of the `release` environment opens the run in GitHub,
-   checks that the tag, its commit and the change are the ones meant for
-   release, and approves the deployment. Nothing is signed without that
-   approval.
-5. The job checks that the tag is well formed, that its commit is on `main`,
-   and that its build number is above the latest release's. It then signs and
-   publishes the release as latest. Any failed check fails the run and
-   publishes nothing.
+The scheduled updater uses its own pinned checker and offline public key
+to authenticate the new installer **before** executing it. Both signatures
+must match the same bytes. The offline signature authorizes the embedded
+online key only for that installer and the files it pins. A numbered
+installer repeats the checks on its own release, compares its running
+installer body and checks the archive hash and signature before unpacking.
+Each update records the build,
+installer SHA-256 and offline public key together in one atomic replacement
+of `~/.ghost-node/update-approval`. A compatibility file at
+`~/.ghost-node/release-build` mirrors the build. The higher recorded number
+applies if interrupted. A legacy installation with only a build number
+requires a strictly newer release for enrollment. Downgrades are refused.
+Manual installs and scheduled updates use the same kernel lock, then
+recheck the build and digest. The approved minimum is recorded before binary activation. Retrying a build
+requires the exact same approved installer even if an interruption left the
+old updater on disk. The minimum stays in place if startup fails.
 
-Tags matching `v*` cannot be moved or deleted once pushed (a repository rule),
-so a published release's tag always names the commit it was built from. A
-mistaken tag is fixed by releasing the next version.
+Approval starts at the signed issue time and ends exactly 30 days later,
+using the local clock. Keep the clock accurate. Publish a higher approved
+build before expiry to support continuing installations. Expiry stops new
+installs and updates to that release. It does not stop a running node or
+prevent checking a newer release after a long absence. An approval cannot
+guarantee availability or prove that the newest release was served.
 
-## Who builds
+## Revoking an online release key
 
-GitHub Actions builds the release from the tagged commit, through the
-repository's reproducible build. CI checks on five platforms that the build is
-reproducible: the same commit gives the same bytes, so anyone can rebuild a
-release from its tag and compare it with what was published.
+1. Suspend publication and investigate the affected builds. Disable the
+   affected signer, withdraw access to the release environment, revoke
+   associated credentials and restore control of the build and publication
+   accounts. Preserve the signed artifacts and audit records.
+2. Stop approving that key. Independently verify a replacement online key.
+   Change the reviewed public key file, installer and matching pins together,
+   keep the offline authority unchanged, and provision the replacement
+   signer through the protected release environment.
+3. Publish a higher build through the procedure above. The installed
+   checker accepts the replacement only with the offline authority's
+   approval of the exact new installer. A signature from the old online key
+   alone cannot authorize another build. Previously approved bytes can
+   remain usable until expiry on nodes that have not advanced past them.
+   Revocation therefore takes effect at different times on different nodes.
+4. Announce the affected builds, the new build and any consensus impact in
+   the security advisory and release notes. Verify independently that
+   enrolled nodes update, reject the old build and retain their state.
+   Manually enroll legacy installations. If a host ran untrusted software,
+   isolate it and recover from trusted media before re-enrollment.
 
-## Who signs
+If the offline authority is lost or suspected compromised, stop automatic
+updates. Authenticate a replacement authority and checker out of band and
+re-enroll each host. No downloaded installer may silently replace that root.
 
-The release workflow signs, in its sign and publish job, and only in the
-`release` environment. The signing key is the ed25519 private key whose
-public half is [install/release-key.pub](../install/release-key.pub), which
-every installer pins. It is stored as the `release` environment's secret
-`GHOST_RELEASE_SIGNING_KEY` and is not a repository secret, so no other job,
-branch or pull request can read it. The environment accepts runs only for
-`v*` tags and holds each one until a required reviewer approves it.
-
-Each archive, installer and checker gets a detached `.sig` file: the raw
-64-byte ed25519 signature of the file's bytes. The release also carries
-`SHA256SUMS`, the SHA-256 of every published file.
-
-The approval is only as strong as the GitHub accounts that can give it, so
-every member of the organisation must sign in to GitHub with two-factor
-authentication.
-
-## How operators are told
-
-Operators are told through a GitHub security advisory and the release notes on
-ghostcoin-core/ghost-node, with a notice in the
-[ghost](https://github.com/ghostcoin-core/ghost) repository pointing to them.
-The advisory says what is affected, which release fixes it, and whether the
-fix changes consensus. Nodes with updates on install the release within about
-a day; an operator who installed with `GHOST_NO_UPDATE=1` runs
-`~/.ghost-node/update` to update.
-
-## Release signing is not chain authority
-
-Release signing is not chain authority. Maintainers can publish software, but
-they have no power over the chain: a signature only says who built a release,
-not which rules the network follows. A node installs signed releases on its
-own only while its daily update is on; an operator can turn that off at
-install time with `GHOST_NO_UPDATE=1` and choose when to upgrade, and whether
-to run a release at all.
+Release signatures authenticate software distribution. Network participants
+choose the consensus rules they run. Automatic updates can be disabled at
+installation with `GHOST_NO_UPDATE=1`.

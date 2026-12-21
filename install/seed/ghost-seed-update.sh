@@ -4,13 +4,14 @@
 # ghost-seed@N and the miner ghost-miner) to the latest signed ghost-node
 # release, then restarts them one at a time.
 #
-# Supports both vMAJOR.MINOR.PATCH release tags and legacy build-N-sha12 tags,
-# with downgrade protection (semver -> legacy and lower build numbers are
-# refused; legacy -> semver upgrades are allowed).
+# Reads legacy build-N-sha12 tags for migration. A new binary requires
+# a numbered vMAJOR.MINOR.PATCH release at or above the installed build.
 #
 # Release verification:
 #   * the release's install.sh must carry the release key's ed25519 signature
-#     (checked with openssl against the key pinned in GHOST_SEED_KEY);
+#     (checked with the key approved for these bytes by the offline root);
+#   * the local approval checker verifies the separate, expiring offline
+#     signature before the downloaded checker can be run;
 #   * for vMAJOR.MINOR.PATCH releases, install.sh must pin the tag's build
 #     number (MAJOR*1000000 + MINOR*1000 + PATCH) and the platform archive
 #     SHA-256;
@@ -49,7 +50,9 @@ REPO="${GHOST_SEED_REPO:-https://github.com/ghostcoin-core/ghost-node}"
 REPO="${REPO%/}"
 GIT_REPO="${GHOST_SEED_GIT_REPO:-$REPO.git}"
 CA_FILE="${GHOST_SEED_CA_FILE:-}"
-KEY="${GHOST_SEED_KEY:-/etc/ghost-seed/release-key.pub}"
+KEY=
+AUTHORITY="${GHOST_SEED_UPDATE_ROOT:-/etc/ghost-seed/update-root.pub}"
+AUTHORIZER="${GHOST_SEED_AUTHORIZER:-/etc/ghost-seed/ghost-verify}"
 KEY_B64="${GHOST_SEED_KEY_B64:-MCowBQYDK2VwAyEA/5nNW/CysxPVl+S5p5VJxi2ywNlEl3HQ1/BzHSAQZ3A=}"
 BIN="${GHOST_SEED_BIN:-/opt/ghost-seed/bin}"
 GETH="$BIN/geth"
@@ -379,7 +382,6 @@ main() {
 	done
 
 	[ "$(id -u)" = 0 ] || refuse "must run as root"
-	grep -qx "$KEY_B64" "$KEY" 2>/dev/null || refuse "the release key $KEY is missing or not the pinned key"
 
 	exec 9>"$LOCK"
 	flock -n 9 || refuse "another ghost-seed-update is running"
@@ -439,8 +441,21 @@ main() {
 	fi
 
 	local installed_commit installed_tag downgrade_reason=''
-	installed_commit=$(commit_of "$GETH") || true
-	installed_tag=$(cat "$STATE" 2>/dev/null || true)
+	installed_commit=
+	local receipt installed_hash='' approved_hash='' recorded_binary='' actual_binary='' new_binary=''
+	receipt=$(cat "$STATE") || refuse "enroll the installed release before updating"
+	installed_tag=${receipt%% *}
+	parse_tag "$installed_tag" >/dev/null || refuse "invalid installed release"
+	if [ "$receipt" != "$installed_tag" ]; then
+		[[ "$receipt" =~ ^[^[:space:]]+\ ([0-9a-f]{64})\ ([0-9a-f]{64})$ ]] ||
+			refuse "invalid installed approval"
+		installed_hash=${BASH_REMATCH[1]}
+		recorded_binary=${BASH_REMATCH[2]}
+		actual_binary=$(sha256sum "$GETH" | cut -d' ' -f1) || refuse "could not hash installed geth"
+	fi
+	if [ "$recorded_binary" = "$actual_binary" ]; then
+		installed_commit=$(commit_of "$GETH") || true
+	fi
 	log "latest release $tag (commit ${expected_commit:0:12}); installed geth commit ${installed_commit:-unknown} (${installed_tag:-no release recorded})"
 
 	if [ -n "$installed_tag" ]; then
@@ -450,11 +465,13 @@ main() {
 	fi
 
 	local up_to_date=0
-	[[ -n "$installed_commit" && "$installed_commit" == "$expected_commit"* ]] && up_to_date=1
+	if [[ "$installed_tag" = "$tag" && -n "$installed_commit" && "$installed_commit" == "$expected_commit"* &&
+		"$recorded_binary" = "$actual_binary" ]]; then
+		up_to_date=1
+	fi
 
 	if [ "$up_to_date" = 1 ] && [ -z "$(stale_units)" ]; then
 		log "every node already runs $tag"
-		[ "$check_only" = 0 ] && echo "$tag" >"$STATE"
 		exit 0
 	fi
 	if [ "$check_only" = 1 ]; then
@@ -462,17 +479,45 @@ main() {
 		exit 3
 	fi
 
+	# The previous receipt and executable must match the pair saved
+	# before rollout. A mismatched live executable is never a backup.
+	backup_hash() {
+		sha256sum "$BIN/geth.previous" "$STATE.previous" | sha256sum | cut -d' ' -f1
+	}
+	verified_backup() {
+		local saved actual
+		[ -f "$BIN/geth.previous" ] && [ -f "$STATE.previous" ] && [ -f "$STATE.previous.sha256" ] || return 1
+		saved=$(cat "$STATE.previous.sha256") || return 1
+		actual=$(backup_hash) || return 1
+		[[ "$saved" =~ ^[0-9a-f]{64}$ && "$saved" = "$actual" ]]
+	}
 	local dl="$REPO/releases/download/$tag"
 	if [ "$up_to_date" = 0 ]; then
 		local asset="ghost-node-$PLATFORM.tar.gz"
 		local pinned archive_pinned script_build vhash vstatus ahash sum_asset sum_verify m new_commit
 
-		# 1. The release's install.sh, signed by the release key, pins ghost-verify
-		#    (and for vMAJOR.MINOR.PATCH releases, release_build and archive_hashes).
+		# 1. Use only an independently installed verifier and offline root
+		# to bind this exact script to the current release key. No downloaded
+		# executable is run until both signatures and the time window pass.
+		local root_b64
+		[ "$tag_kind" = semver ] || refuse "a new release needs a signed build number"
+		[ -x "$AUTHORIZER" ] || refuse "the local approval checker is not installed"
+		root_b64=$(openssl pkey -pubin -in "$AUTHORITY" -outform DER | openssl base64 -A) ||
+			refuse "the local update authority is missing or invalid"
+		if [ -z "$root_b64" ] || [ "$root_b64" = "$KEY_B64" ]; then
+			refuse "the update authority must be independent of the old release key"
+		fi
 		fetch "$dl/install.sh" "$work/install.sh"
 		fetch "$dl/install.sh.sig" "$work/install.sh.sig"
+		fetch "$dl/install.sh.root.sig" "$work/install.sh.root.sig"
+		"$AUTHORIZER" --approve "$root_b64" "$work/install.sh" >"$work/approved.pub" ||
+			refuse "the installer lacks a current independent approval"
+		KEY="$work/approved.pub"
+		approved_hash=$(sha256sum "$work/install.sh" | cut -d' ' -f1)
+		if [ "$tag" = "$installed_tag" ] && [ "$approved_hash" != "$installed_hash" ]; then
+			refuse "replacing a recorded build requires the same approved installer"
+		fi
 		ossl_verify "$work/install.sh"
-		grep -qx "$KEY_B64" "$work/install.sh" || refuse "the release's install.sh pins a different release key"
 		pinned=$(sed -n "s/^$PLATFORM \([0-9a-f]\{64\}\)\$/\1/p" "$work/install.sh" | head -n 1)
 		if [ -z "$pinned" ] || [ "$pinned" = "$PLACEHOLDER" ]; then
 			refuse "the release's install.sh pins no ghost-verify hash for $PLATFORM"
@@ -530,14 +575,35 @@ main() {
 		[[ -n "$new_commit" && "$new_commit" == "$expected_commit"* ]] ||
 			refuse "the release's geth reports commit '${new_commit:-none}', not $expected_commit"
 
-		# 5. Install atomically, preserving the previous geth for rollback.
-		if [ -f "$GETH" ]; then
-			cp -p "$GETH" "$BIN/geth.previous.new"
-			mv -f "$BIN/geth.previous.new" "$BIN/geth.previous"
-		fi
+		# 5. Stage the binary and the receipt before changing either.
+		# Commit the receipt first. Interruption after this rename permits
+		# only the approved bytes or a newer release, even if geth is old.
+		[ -f "$GETH" ] || refuse "the installed geth is missing"
 		cp "$work/release/geth" "$BIN/geth.new"
 		chmod 755 "$BIN/geth.new"
-		mv -f "$BIN/geth.new" "$GETH"
+		new_binary=$(sha256sum "$BIN/geth.new" | cut -d' ' -f1)
+		if [ "$tag" = "$installed_tag" ] && [ "$new_binary" != "$recorded_binary" ]; then
+			refuse "the approved executable differs from the recorded build"
+		fi
+		printf '%s %s %s\n' "$tag" "$approved_hash" "$new_binary" >"$STATE.new" || refuse "could not write approved release"
+		if [ "$recorded_binary" = "$actual_binary" ]; then
+			cp -p "$GETH" "$BIN/geth.previous.new"
+			if [ -n "$recorded_binary" ]; then
+				[ "$(sha256sum "$BIN/geth.previous.new" | cut -d' ' -f1)" = "$recorded_binary" ] ||
+					refuse "the installed binary changed while preparing rollback"
+			fi
+			mv -fT "$BIN/geth.previous.new" "$BIN/geth.previous"
+			printf '%s\n' "$receipt" >"$STATE.previous" || refuse "could not save previous release"
+			backup_hash >"$STATE.previous.sha256" || refuse "could not record previous release"
+		fi
+		verified_backup || refuse "no verified previous executable and receipt for recovery"
+		# On Linux sync -f flushes the filesystem containing each path.
+		# The state and binary may live on different filesystems.
+		sync -f "$BIN/geth.new" "$STATE.new"
+		mv -fT "$STATE.new" "$STATE" || refuse "could not record approved release"
+		sync -f "$STATE"
+		mv -fT "$BIN/geth.new" "$GETH" || refuse "could not install approved release. Retry this release"
+		sync -f "$GETH"
 		log "installed geth $new_commit"
 	else
 		log "geth is already $tag; restarting the nodes still running an older executable"
@@ -562,7 +628,7 @@ main() {
 			done
 			[ "$seen" = 0 ] && to_restore+=("$failed_unit")
 		fi
-		if [ -f "$BIN/geth.previous" ]; then
+		if verified_backup; then
 			for r in "${to_restore[@]+"${to_restore[@]}"}"; do
 				systemctl stop "$r" || true
 			done
@@ -583,12 +649,25 @@ main() {
 					mv "$old_cd" "$dd/geth/chaindata"
 				fi
 			done
-			mv -f "$BIN/geth.previous" "$GETH"
+			verified_backup || refuse "the backup changed during recovery"
+			cp -p "$BIN/geth.previous" "$BIN/geth.restore" || refuse "could not stage the previous executable"
+			sync -f "$BIN/geth.restore" || refuse "could not flush the previous executable"
+			mv -fT "$BIN/geth.restore" "$GETH" || refuse "could not restore the previous executable"
+			sync -f "$GETH" || refuse "could not persist the previous executable"
+			# Restore the previous record only after its executable is back.
+			# A later retry with a stale process keeps the higher floor.
+			if [ "$up_to_date" = 0 ]; then
+				if cp -p "$STATE.previous" "$STATE.restore" && sync -f "$STATE.restore" && mv -fT "$STATE.restore" "$STATE"; then
+					sync -f "$STATE" || refuse "could not persist the previous release record"
+				else
+					log "warning: the higher release floor remains in place"
+				fi
+			fi
 			for r in "${to_restore[@]+"${to_restore[@]}"}"; do
 				systemctl start "$r" || true
 			done
 		else
-			log "warning: $BIN/geth.previous not found; manual recovery required"
+			log "warning: no verified previous release. Manual recovery required"
 		fi
 		exit 1
 	}
@@ -674,7 +753,6 @@ main() {
 		verify_reset_cluster "$new_genesis" || rollback "" "nodes did not peer and advance on new genesis $new_genesis"
 	fi
 
-	echo "$tag" >"$STATE"
 	log "every node runs $tag (previous geth kept at $BIN/geth.previous)"
 }
 

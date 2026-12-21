@@ -211,6 +211,12 @@ func writeScript(t *testing.T, s *signer, verifierHash string) string {
 		t.Fatal(err)
 	}
 	script := string(blob)
+	// Generate test installers independently of any enrolled authority.
+	rootLine := regexp.MustCompile("(?m)^update_root=.*$")
+	if len(rootLine.FindAllString(script, -1)) != 1 {
+		t.Fatal("expected one update authority field")
+	}
+	script = rootLine.ReplaceAllString(script, "update_root=UNCONFIGURED")
 	block, start := pinnedKey(t, script)
 	script = script[:start] + s.pem(t) + script[start+len(block):]
 	pinnedHashes(t, script)
@@ -447,6 +453,13 @@ func checkServedUpdate(t *testing.T, rs *releaseServer, skip int, pinned, newest
 		newest + "/" + verifierName(rs.os),
 		newest + "/" + assetName(rs.os),
 		newest + "/" + assetName(rs.os) + ".sig",
+	}
+	if scriptBuild(t, rs.file(t, "install.sh")) != "0" {
+		verified := []string{newest + "/install.sh", newest + "/install.sh.sig", newest + "/install.sh.root.sig"}
+		want = append([]string{pinned + "/" + verifierName(rs.os)}, verified...)
+		want = append(want, newest+"/"+verifierName(rs.os))
+		want = append(want, verified...)
+		want = append(want, newest+"/"+assetName(rs.os), newest+"/"+assetName(rs.os)+".sig")
 	}
 	if strings.Join(served, " ") != strings.Join(want, " ") {
 		t.Fatalf("the update downloaded %v, not %v", served, want)
@@ -757,7 +770,7 @@ func newInstallEnv(t *testing.T, opts envOptions) *installEnv {
 			t.Fatal(err)
 		}
 	}
-	tools := append([]string(nil), stockTools...)
+	tools := append([]string{"sync"}, stockTools...)
 	stubs := make(map[string]string)
 	if opts.systemctl != "" {
 		stubs["systemctl"] = opts.systemctl
@@ -1589,7 +1602,9 @@ func TestInstallScriptAppliesUpdate(t *testing.T) {
 // tag, and waits for the node to run.
 func installPinned(t *testing.T, env *installEnv, rs *releaseServer, path, tag, geth string) {
 	t.Helper()
-	pinRelease(t, path, rs.downloadURL(tag))
+	if releaseURLOf(t, readFile(t, path)) != rs.downloadURL(tag) {
+		pinRelease(t, path, rs.downloadURL(tag))
+	}
 	stopNodeAtCleanup(t, filepath.Join(env.stubs, "service.pid"))
 	out, err := env.run(t, path, rs, true, "GHOST_RELEASE_URL=")
 	if err != nil {
@@ -1649,6 +1664,19 @@ func TestInstallScriptUpdatesToNewerRelease(t *testing.T) {
 	checkUpdatedTo(t, env, rs, newGeth, firstTag, newer, "systemctl --user restart ghost-node.service\n", "GHOST_RELEASE_URL=")
 }
 
+func approveScript(t *testing.T, path string, root *signer, issued time.Time) {
+	t.Helper()
+	editScript(t, path, func(s string) string {
+		s = strings.Replace(s, "\nupdate_root=UNCONFIGURED\n", "\nupdate_root="+strings.Split(root.pem(t), "\n")[1]+"\n", 1)
+		return strings.Replace(s, "\nupdate_issued=0\n", fmt.Sprintf("\nupdate_issued=%d\n", issued.Unix()), 1)
+	})
+}
+
+func signApproval(t *testing.T, rs *releaseServer, authority *signer) {
+	t.Helper()
+	rs.setFile("install.sh.root.sig", authority.sign([]byte(rs.file(t, "install.sh"))))
+}
+
 // TestInstallScriptRefusesOlderRelease installs a release carrying build
 // number 5, then publishes newest releases as an attacker holding the release
 // key, or a release put back as the latest, would: a lower build number, or
@@ -1664,7 +1692,12 @@ func TestInstallScriptRefusesOlderRelease(t *testing.T) {
 	rs := serveRelease(t, "linux", blob, key.sign(blob), verifier)
 	script := writeScript(t, key, sha256Hex(verifier))
 	setBuild(t, script, "5")
+	root := newSigner(t)
+	approveScript(t, script, root, time.Now().Add(-time.Minute))
+	pinRelease(t, script, rs.downloadURL(firstTag))
 	pinArchive(t, script, "linux", blob)
+	serveInstaller(t, rs, key, script)
+	signApproval(t, rs, root)
 	env := newInstallEnv(t, envOptions{systemctl: stubSystemctl})
 	installPinned(t, env, rs, script, firstTag, geth)
 	base := filepath.Join(env.home, ".ghost-node")
@@ -1683,11 +1716,13 @@ func TestInstallScriptRefusesOlderRelease(t *testing.T) {
 		newest := writeScript(t, key, sha256Hex(pinned))
 		pinRelease(t, newest, rs.downloadURL(tag))
 		setBuild(t, newest, build)
+		approveScript(t, newest, root, time.Now().Add(-time.Minute))
 		if build != "" {
 			pinArchive(t, newest, "linux", newArchive)
 		}
 		rs.publish(tag)
 		serveInstaller(t, rs, key, newest)
+		signApproval(t, rs, root)
 		rs.setRelease(newArchive, key.sign(newArchive))
 		rs.setVerifier(pinned)
 		return newGeth
@@ -1738,17 +1773,20 @@ func TestInstallScriptRefusesOlderRelease(t *testing.T) {
 		pinnedLine := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(assetName("linux")) + ` [0-9a-f]{64}$`)
 		newest := pinnedLine.ReplaceAllString(rs.file(t, "install.sh"), assetName("linux")+" "+strings.Repeat("0", 64))
 		rs.setInstaller([]byte(newest), key.sign([]byte(newest)))
+		signApproval(t, rs, root)
 		state := snapshot(t, env)
 		out, err := env.update(t, rs, "GHOST_RELEASE_URL=")
 		checkUpdateRefused(t, env, state, out, err, "has no hash of "+assetName("linux")+" pinned, only the placeholder")
 	})
-	t.Run("same", func(t *testing.T) {
-		newGeth := publish(t, "v0.0.5-test", "5")
-		checkUpdatedTo(t, env, rs, newGeth, firstTag, "v0.0.5-test", restart, "GHOST_RELEASE_URL=")
+	t.Run("same build with changed installer", func(t *testing.T) {
+		publish(t, "v0.0.5-test", "5")
+		state := snapshot(t, env)
+		out, err := env.update(t, rs, "GHOST_RELEASE_URL=")
+		checkUpdateRefused(t, env, state, out, err, "running installer differs")
 	})
 	t.Run("higher", func(t *testing.T) {
 		newGeth := publish(t, "v0.0.7-test", "7")
-		checkUpdatedTo(t, env, rs, newGeth, "v0.0.5-test", "v0.0.7-test", restart, "GHOST_RELEASE_URL=")
+		checkUpdatedTo(t, env, rs, newGeth, firstTag, "v0.0.7-test", restart, "GHOST_RELEASE_URL=")
 	})
 	t.Run("lower than the recorded build", func(t *testing.T) {
 		// The release at 6 is above the build the first updater was written

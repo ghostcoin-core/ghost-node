@@ -1,12 +1,8 @@
 #!/bin/sh
 #
-# Installs a Ghost node for the current user and starts it mining. It asks
-# nothing: paste the one line from the README,
-#
-#	curl -fsSL https://get.specter.cash | sh
-#
-# and when it finishes the node is installed, on the network, syncing and
-# mining, and it prints the mining address and how to check on the node.
+# Installs a Ghost node for the current user and starts it mining.
+# Before running an installer, authenticate the file with the independent
+# offline key and a trusted checker as described in docs/emergency-release.md.
 #
 # The script downloads the release archive for this computer and its
 # signature, and verifies the signature against the release key pinned below
@@ -29,10 +25,10 @@
 # It also installs ~/.ghost-node/update, which is this script run with
 # --update, and runs it daily (a systemd user timer, or a launchd agent with a
 # StartInterval) unless GHOST_NO_UPDATE=1 is set at install time. An update
-# first downloads the install.sh of the newest release, from newest_url below,
-# and its signature, install.sh.sig, and checks that signature against the
-# release key with this script's own pinned ghost-verify, and refuses it when
-# the build number it carries (release_build, below) is lower than the
+# first authenticates the new install.sh with its own pinned ghost-verify.
+# Every numbered release needs current offline approval and the approved
+# online key's signature over exactly the same bytes. An update also
+# refuses a release whose build number (release_build, below) is below the
 # installed one. Only then does it run that install.sh with --update, which
 # passes the same checks as an install with the newest release's own pins,
 # replaces the geth executable atomically, keeps the previous one until the
@@ -218,6 +214,11 @@ placeholder_hash=000000000000000000000000000000000000000000000000000000000000000
 # lower number than the one installed, so an older signed release put back as
 # the latest is never installed as a downgrade.
 release_build=0
+# The reviewed offline public key is a base64 DER SubjectPublicKeyInfo.
+# Published builds require a separate signature over this entire script.
+# Preparation sets the issue time. An approval lasts exactly 30 days.
+update_root=UNCONFIGURED
+update_issued=0
 release_url=${GHOST_RELEASE_URL:-https://github.com/ghostcoin-core/ghost-node/releases/latest/download}
 newest_url=${GHOST_LATEST_URL:-https://github.com/ghostcoin-core/ghost-node/releases/latest/download}
 ca_file=${GHOST_INSTALL_CA_FILE:-}
@@ -335,10 +336,92 @@ verify() {
 	esac
 }
 
-# run_newest downloads the newest release's install.sh and runs it with
-# --update once its signature is the release key's and its build number is
-# not lower than the installed one (check_not_older), so that the update moves
-# to the newest release and checks it with that release's own pins. The
+# Only a locally built, unnumbered development script with no authority
+# uses development archives. The unmodified source has no verifier pins
+# and cannot install. No numbered build can opt out.
+development_build() {
+	[ "$release_build" = 0 ] && [ "$update_issued" = 0 ] && [ "$update_root" = UNCONFIGURED ] &&
+		[ "$(installed_build)" = 0 ] && [ ! -e "$base/update-approval" ] && [ ! -L "$base/update-approval" ]
+}
+
+# One atomic record binds the authority, version and approved installer.
+# release-build remains a compatibility mirror for previous installers.
+approval_state() {
+	a_build=0
+	a_hash=
+	a_root=
+	if [ -e "$base/update-approval" ] || [ -L "$base/update-approval" ]; then
+		[ -f "$base/update-approval" ] || refuse "the installed approval is invalid"
+		a_record=$(cat "$base/update-approval") || refuse "could not read the installed approval"
+		a_build=${a_record%% *}
+		a_rest=${a_record#* }
+		a_hash=${a_rest%% *}
+		a_root=${a_rest#* }
+		case "$a_build" in
+		'' | 0* | *[!0-9]* | ??????????*) refuse "the approved build is invalid" ;;
+		esac
+		case "$a_hash" in
+		*[!0-9a-f]*) refuse "the approved installer hash is invalid" ;;
+		esac
+		[ "$a_record" = "$a_build $a_hash $a_root" ] && [ "${#a_hash}" = 64 ] &&
+			[ -n "$a_root" ] || refuse "the installed approval is invalid"
+	fi
+}
+
+require_authority() {
+	[ "$update_root" != UNCONFIGURED ] || refuse "no independent update authority is pinned"
+	approval_state
+	if [ "$a_build" != 0 ]; then
+		[ "$a_root" = "$update_root" ] || refuse "the installed update authority changed"
+	elif [ "$mode" = update ]; then
+		refuse "no independently enrolled update authority. Verify the installer separately before migrating"
+	fi
+}
+
+approve_installer() {
+	require_authority
+	fetch "$1/install.sh.root.sig" "$work/install.sh.root.sig"
+	shift
+	"$verifier" --approve "$update_root" "$work/install.sh" "$@" >"$work/approved.pub" 2>"$work/approval.log" </dev/null ||
+		refuse "the installer is not approved: $(tail -n 2 "$work/approval.log" | tr '\n' ' ')"
+}
+
+# Bind each recorded build to one installer, including its outer shell.
+# A stale updater may still be on disk after a partial replacement.
+check_installed_release() {
+	approved_hash=$(sha256 "$work/install.sh") || refuse "could not hash the approved installer"
+	i_build=$(installed_build) || refuse "could not read the installed build number"
+	if [ "$1" = "$i_build" ]; then
+		approval_state
+		[ "$a_build" = "$i_build" ] && [ "$a_hash" = "$approved_hash" ] ||
+			refuse "the running installer differs from the recorded release"
+	fi
+}
+
+# The bootstrap shell itself must come from a trusted source. Verify
+# that its complete installer body matches the co-signed release before
+# unpacking an archive or changing the installation.
+approve_running() {
+	development_build && return 0
+	# The kernel lock follows this open descriptor. A concurrent scheduled
+	# update or manual install cannot pass the second build check until
+	# after this installation exits. No stale lock on abnormal termination.
+	exec 9>>"$HOME/.ghost-node-activation.lock"
+	"$verifier" --lock <&9 || refuse "could not acquire the installation lock. Retry after other updates finish"
+	require_authority
+	check_not_older "$release_build"
+	fetch "$release_url/install.sh" "$work/install.sh"
+	fetch "$release_url/install.sh.sig" "$work/install.sh.sig"
+	installer_source >"$work/running"
+	approve_installer "$release_url" "$work/running"
+	check_installed_release "$release_build"
+	release_key >"$work/expected.pub"
+	[ "$(cat "$work/approved.pub")" = "$(cat "$work/expected.pub")" ] ||
+		refuse "the running release key differs from the approved key"
+}
+
+# run_newest authenticates the newest release's install.sh before handing
+# over to its own pins. Equal builds must preserve the installed body. The
 # newest install.sh, told by GHOST_NEWEST_INSTALLER=1 that it is the newest,
 # updates from its own release instead of looking further. This script exits
 # with its status.
@@ -350,9 +433,22 @@ run_newest() {
 	esac
 	fetch "$newest_url/install.sh" "$work/install.sh"
 	fetch "$newest_url/install.sh.sig" "$work/install.sh.sig"
-	verify "$work/install.sh"
+	n_build=$(script_build "$work/install.sh")
+	check_not_older "$n_build"
+	if development_build && [ "$n_build" = 0 ]; then
+		verify "$work/install.sh"
+	else
+		# A committed installer digest authorizes an exact retry even if
+		# an interruption left this updater on the previous build.
+		if [ "$n_build" = "$release_build" ]; then
+			installer_source >"$work/running"
+			approve_installer "$newest_url" "$work/running"
+		else
+			approve_installer "$newest_url"
+		fi
+		check_installed_release "$n_build"
+	fi
 	say "the newest release's install.sh is signed by the release key"
-	check_not_older "$(script_build "$work/install.sh")"
 	n_status=0
 	GHOST_NEWEST_INSTALLER=1 sh "$work/install.sh" --update </dev/null || n_status=$?
 	exit "$n_status"
@@ -370,17 +466,22 @@ script_build() {
 	esac
 }
 
-# installed_build prints the build number recorded by the last install or
-# update, or 0 when there is none or the record is not a number.
+# installed_build prints the recorded build, or 0 on first install.
+# An unreadable or malformed record must never lower the minimum build.
 installed_build() {
 	i_build=
-	if [ -f "$base/release-build" ]; then
-		i_build=$(head -n 1 "$base/release-build")
+	if [ -e "$base/release-build" ] || [ -L "$base/release-build" ]; then
+		[ -f "$base/release-build" ] || refuse "the recorded release build is invalid"
+		i_build=$(cat "$base/release-build") || refuse "could not read the installed build number"
+		case "$i_build" in
+		'' | *[!0-9]* | ??????????*) refuse "the recorded release build is invalid" ;;
+		esac
+	else
+		i_build=0
 	fi
-	case "$i_build" in
-	'' | *[!0-9]* | ??????????*) i_build=0 ;;
-	esac
 	i_build=$(printf '%s\n' "$i_build" | sed 's/^0*\([0-9]\)/\1/')
+	approval_state
+	[ "$a_build" -le "$i_build" ] || i_build=$a_build
 	printf '%s\n' "$i_build"
 }
 
@@ -392,7 +493,7 @@ check_not_older() {
 	case "$c_new" in
 	'' | *[!0-9]*) refuse "the newest release's install.sh does not carry one well-formed build number" ;;
 	esac
-	c_have=$(installed_build)
+	c_have=$(installed_build) || refuse "could not read the installed build number"
 	[ "$release_build" -le "$c_have" ] || c_have=$release_build
 	[ "$c_new" -ge "$c_have" ] ||
 		refuse "the newest release is build $c_new, older than the installed build $c_have"
@@ -400,6 +501,15 @@ check_not_older() {
 
 # record_build records this script's build number as the installed one.
 record_build() {
+	if ! development_build; then
+		printf '%s %s %s\n' "$release_build" "$approved_hash" "$update_root" >"$base/update-approval.new" &&
+			mv -f "$base/update-approval.new" "$base/update-approval" ||
+			die "could not record the approved release"
+		case "$os" in
+		linux) sync -f "$base/update-approval" || die "could not flush the approval" ;;
+		darwin) sync || die "could not flush the approval" ;;
+		esac
+	fi
 	printf '%s\n' "$release_build" >"$base/release-build.new" &&
 		mv -f "$base/release-build.new" "$base/release-build" ||
 		die "could not record the installed build number in $base/release-build"
@@ -1635,6 +1745,7 @@ main() {
 	if [ "$mode" = update ]; then
 		check_not_older "$release_build"
 	fi
+	approve_running
 	asset="ghost-node-$os-$arch.tar.gz"
 	say "downloading $asset"
 	fetch "$release_url/$asset" "$work/$asset"
@@ -1660,9 +1771,11 @@ main() {
 			keep_p2p_port
 			rewritten=1
 		fi
-		update
+		# Advance the approved minimum before any executable can run.
+		# After an interruption the same approval can finish activation.
 		record_build
 		write_updater
+		update
 		if [ "$rewritten" = 1 ] && [ "$restarted" != 1 ]; then
 			mark_start
 			{ restart_node && wait_started; } ||
@@ -1680,9 +1793,9 @@ main() {
 	mkdir -p "$base/bin" "$data"
 	cp "$work/release/geth" "$geth.new"
 	chmod 700 "$geth.new"
-	mv -f "$geth.new" "$geth"
-	write_updater
 	record_build
+	write_updater
+	mv -f "$geth.new" "$geth"
 	configure
 	keep_threads
 	keep_p2p_port

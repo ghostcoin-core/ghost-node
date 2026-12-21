@@ -74,6 +74,20 @@ func verify(keyFile, archive, sig []byte) error {
 }
 
 func run(args []string) int {
+	if len(args) == 1 && args[0] == "--lock" {
+		if err := lockInstaller(); err != nil {
+			fmt.Fprintf(os.Stderr, "ghost-verify: cannot lock the installation: %v\n", err)
+			return 2
+		}
+		return 0
+	}
+	if len(args) > 0 && args[0] == "--approve" {
+		if err := approveFiles(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "ghost-verify: %v\n", err)
+			return 2
+		}
+		return 0
+	}
 	if len(args) != 3 {
 		fmt.Fprintln(os.Stderr, "usage: ghost-verify <public-key-file> <archive> <sig-file>")
 		return 2

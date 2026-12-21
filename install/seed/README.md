@@ -10,22 +10,36 @@ Operator scripts for a host running Ghost public test network seed nodes
 - `ghost-chain-fresh.sh`: checks that every configured node runs the latest
   installed `geth`, agrees on seed 1's genesis hash, and has a fresh chain head.
 
-Both scripts support `vMAJOR.MINOR.PATCH` release tags (with `v0.0.0` rejected)
-and legacy `build-N-sha12` tags, refusing downgrades (`semver -> legacy` or a
-lower build number).
+The updater recognizes legacy release tags to migrate an existing
+installation. A new binary requires a numbered, co-signed release. It
+refuses downgrades and rejects version zero. Before the first update, use
+the [independent enrollment procedure](../../docs/emergency-release.md).
+Install a trusted checker and the offline **public** key separately under
+administrator control. Make both files and their parent directory writable
+only by the administrator. Keep the approval private key offline.
 
 ## Default layout
 
 - Binary directory: `/opt/ghost-seed/bin` (`geth`, plus `geth.previous` kept
   after every update)
 - Release state file: `/opt/ghost-seed/RELEASE`
+  containing the verified tag and SHA-256 hashes of the approved installer
+  and installed executable, separated by spaces.
+  A pre-existing tag alone permits migration to a higher numbered build.
+  A missing state file requires independent enrollment of the existing release.
+  The receipt advances before installing a new executable. A retry after an
+  interrupted replacement needs the same approved installer or a newer build.
+  On a failed rollout the updater restores the executable before its receipt.
+  The updater flushes each filesystem in order with GNU `sync -f`. Recovery
+  requires a matching saved binary and receipt. An unknown replacement
+  executable cannot serve as the backup for a future restart.
 - Data directories: `/var/lib/ghost-seed/seed1`, `seed2`, `seed3`, `miner`
-- Pinned release public key: `/etc/ghost-seed/release-key.pub` (matching
-  `install/release-key.pub`)
+- Independent authority in PEM format at `/etc/ghost-seed/update-root.pub`
+- Trusted local checker at `/etc/ghost-seed/ghost-verify` with `--approve` support
 - Lock file: `/run/ghost-seed-update.lock`
 
 Paths and timeouts can be overridden through `GHOST_SEED_*` environment
-variables (`GHOST_SEED_REPO`, `GHOST_SEED_KEY`, `GHOST_SEED_KEY_B64`,
+variables (`GHOST_SEED_REPO`, `GHOST_SEED_UPDATE_ROOT`, `GHOST_SEED_AUTHORIZER`,
 `GHOST_SEED_BIN`, `GHOST_SEED_STATE`, `GHOST_SEED_DATA`, `GHOST_SEED_LOCK`,
 `GHOST_SEED_PLATFORM`, `GHOST_SEED_GETH`, `GHOST_CHAIN_MAX_AGE`, and poll timing
 overrides).
@@ -45,11 +59,14 @@ Apply a normal rolling update (no genesis change expected):
 sudo /usr/local/sbin/ghost-seed-update.sh
 ```
 
-Before installing, the updater verifies the ed25519 signature of `install.sh`
-against the pinned release key, checks `release_build` and `archive_hashes` for
-`v*` releases, verifies `ghost-verify`, checks the archive signature with both
-`openssl` and `ghost-verify`, validates `SHA256SUMS` and tar member paths, and
-confirms `geth version` reports the tag's commit.
+The local checker first verifies the offline approval and the authorized
+online signature over the same installer. Approval lasts 30 days from the
+signed issue time. The updater checks the build number, archive hash and
+checker hash, validates the archive signature with both OpenSSL and the
+pinned checker, checks `SHA256SUMS` and tar member paths, and verifies the
+commit reported by `geth version`. A successful `--check` only compares the
+installed version with the advertised release. It does not authenticate a
+new download.
 
 During an unattended run (without `--allow-reset`), if a node starts on a
 different genesis hash or moves stale chaindata aside to `chaindata.old-*`, the
