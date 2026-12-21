@@ -178,7 +178,7 @@ type BulkServer struct {
 	budget  *budgeter
 	log     log.Logger
 
-	mu  sync.Mutex // serialises Update
+	mu  sync.Mutex // one heavy operation at a time, update or query
 	cur atomic.Pointer[bulkState]
 
 	// waiting is the anchor whose interval cannot be served because a state
@@ -193,6 +193,15 @@ type BulkServer struct {
 // logging to logger (the root logger when nil). It serves nothing before its
 // first Update.
 func NewBulkServer(db ethdb.Reader, h *ghosttree.History, budget Budget, logger log.Logger) (*BulkServer, error) {
+	return NewBoundedBulkServer(db, h, budget, 1024, logger)
+}
+
+// NewBoundedBulkServer admits rebuilds only within an explicit snapshot
+// budget. The limit covers all four histories together.
+func NewBoundedBulkServer(db ethdb.Reader, h *ghosttree.History, budget Budget, memoryMiB uint64, logger log.Logger) (*BulkServer, error) {
+	if _, err := recordBudget(memoryMiB); err != nil {
+		return nil, err
+	}
 	g, err := newBudgeter(budget)
 	if err != nil {
 		return nil, err
@@ -200,7 +209,9 @@ func NewBulkServer(db ethdb.Reader, h *ghosttree.History, budget Budget, logger 
 	if logger == nil {
 		logger = log.Root()
 	}
-	return &BulkServer{db: db, h: h, snaps: NewSnapshotter(db, h, logger), budget: g, log: logger}, nil
+	snaps := NewSnapshotter(db, h, logger)
+	snaps.memoryMiB = memoryMiB
+	return &BulkServer{db: db, h: h, snaps: snaps, budget: g, log: logger}, nil
 }
 
 // SetState makes the server serve the indexed trees of decision 0004 in its

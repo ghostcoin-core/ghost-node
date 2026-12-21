@@ -138,7 +138,9 @@ func newRestoreFixture(t *testing.T, n int, budget ghostpir.Budget) *restoreFixt
 	if err := history.Sync(head, func(h *types.Header) ([]ghosttree.Record, error) { return records[h.Hash()], nil }); err != nil {
 		t.Fatal(err)
 	}
-	server, err := ghostpir.NewBulkServer(db, history, budget, nil)
+	// This dedicated server handles the larger 100,000-note fixture as well
+	// as its spent markers. Keep the production defaults unchanged.
+	server, err := ghostpir.NewBoundedBulkServer(db, history, budget, 16384, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

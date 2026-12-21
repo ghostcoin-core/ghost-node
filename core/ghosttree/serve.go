@@ -376,6 +376,26 @@ func (h *History) canonicalHeader(hash common.Hash) (uint64, *types.Header, erro
 	return *number, header, nil
 }
 
+// RestoreCount counts the records in the first tree or marker list of kind
+// without building pages. A restore server must refuse a full first tree
+// when it cannot budget for further trees. This is a local capacity check,
+// never an RPC or an authentication of any record.
+func (h *History) RestoreCount(kind Kind, anchor common.Hash) (uint64, error) {
+	if !kind.stored() {
+		return 0, ErrUnknownKind
+	}
+	h.lock.RLock()
+	defer h.lock.RUnlock()
+	number, _, err := h.canonicalHeader(anchor)
+	if err != nil {
+		return 0, err
+	}
+	if err := h.covers(anchor, number); err != nil {
+		return 0, err
+	}
+	return h.countAt(kind, 0, number)
+}
+
 // countAt returns the number of leaves of a tree at block number: the length
 // of the prefix of stored positions appended at or before it. ApplyBlock
 // keeps the stored positions of a tree contiguous from 0 and their block

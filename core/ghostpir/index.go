@@ -165,13 +165,21 @@ func IndexHeaderRoot(header *types.Header, set ghosttree.IndexedSet) *common.Has
 // BuildIndexSets reads the four indexed trees from the state after the
 // anchor block and checks each against the anchor header's root of it.
 func BuildIndexSets(st ghosttree.StateDB, anchor *types.Header) ([]*IndexSet, error) {
+	return buildIndexSets(st, anchor, nil)
+}
+
+func buildIndexSets(st ghosttree.StateDB, anchor *types.Header, limits map[ghosttree.Kind]uint64) ([]*IndexSet, error) {
 	var out []*IndexSet
 	for _, set := range ghosttree.IndexedSets {
 		want := IndexHeaderRoot(anchor, set)
 		if want == nil {
 			return nil, fmt.Errorf("%w: block %d has no %v root", ErrSnapshotAnchor, anchor.Number, set)
 		}
-		ws, keys, root, err := ghosttree.SortedWitnesses(st, set)
+		limit := ^uint64(0)
+		if limits != nil {
+			limit = limits[IndexSetKind(set)] + 1 // include the sentinel
+		}
+		ws, keys, root, err := ghosttree.SortedWitnessesLimited(st, set, limit)
 		if err != nil {
 			return nil, fmt.Errorf("%v: %w", set, err)
 		}
