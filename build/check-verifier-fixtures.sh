@@ -8,6 +8,7 @@ export CGO_ENABLED=1
 unset GHOST_REAL_PROOF_REQUEST GHOST_ROOT_FIXTURE_REQUEST GHOST_WRITE_ROOT_FIXTURES
 unset GHOST_ROOT_FIXTURE_DIR GHOST_ORDINARY_FIXTURE_DIR GHOST_ALTERNATIVE_RELEASE
 unset GHOST_REGISTERED_REQUEST GHOST_REGISTERED_PROOF
+unset GHOST_ROOT_PROOF_DIR
 cargo_args=(--release --locked --manifest-path ghostverifier/Cargo.toml)
 target=${CARGO_TARGET_DIR:-"$PWD/build/cache/ghostverifier"}
 case "$target" in
@@ -66,6 +67,7 @@ case "${1:-}" in
         GHOST_ROOT_FIXTURE_REQUEST="$work/request.bin" go_cases ghostproofs ./core/ghostpriv TestRootFixtureInputs
         GHOST_WRITE_ROOT_FIXTURES="$work" rust_cases root_verify 2
         GHOST_ROOT_FIXTURE_DIR="$work" go_cases ghostproofs ./core/ghostpriv \
+            TestFullTimingInputs TestLinkedRootVerifierTiming \
             TestLinkedRootKeys TestLinkedRootBundle TestLinkedRootPublic TestLinkedRootBundleBlock
         ;;
     statements)
