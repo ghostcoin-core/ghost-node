@@ -621,11 +621,14 @@ func TestWinSetupCleanInstall(t *testing.T) {
 		"your mining address: " + testAddress,
 		"check its status with: " + winsvc.JoinCommandLine(e.gethPath(), "service", "status", "--home", e.home),
 		"signed updates are checked daily at login",
-		"mining on 4 of the 8 logical CPU cores of this computer; to change that, run the install line again with GHOST_MINE_THREADS",
+		"mining on 4 of the 8 logical CPU cores of this computer. To change the number of cores, set GHOST_MINE_THREADS and rerun the independently verified setup program.",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the output lacks %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(strings.ToLower(out), "| iex") {
+		t.Fatal("setup recommended executing an unverified download")
 	}
 	e.requireMinesOn("4")
 	e.requireNoTempLeft()
@@ -932,6 +935,9 @@ func TestWinSetupUpdateNeedsInstall(t *testing.T) {
 	_, err := e.run("--update")
 	if err == nil || !strings.Contains(err.Error(), "no Ghost node installed") {
 		t.Fatalf("an update with nothing installed: %v", err)
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "| iex") || !strings.Contains(err.Error(), "independently verified") {
+		t.Fatal("first installation must require a verified setup program")
 	}
 	if rs.count() != 0 {
 		t.Error("an update with nothing installed downloaded the release")
