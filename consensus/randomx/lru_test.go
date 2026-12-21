@@ -31,6 +31,8 @@ import (
 func TestCacheLimit(t *testing.T) {
 	f := sealedChain(t)
 	set := sharedCaches()
+	// Exercise plain LRU with no canonical tip. Reservation has separate tests.
+	set.protect(recentKeys{})
 	if set.limit != 3 {
 		t.Fatalf("cache limit %d, want 3", set.limit)
 	}

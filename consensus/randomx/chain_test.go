@@ -316,7 +316,10 @@ func TestVerifyHeadersBatchMatchesSingle(t *testing.T) {
 			seals[i] = true
 		}
 		// Fresh engines, so no key is remembered from elsewhere.
-		_, results := newTestEngine(t, testParams()).VerifyHeaders(newTestReader(testConfig(), genesis), c.batch, seals)
+		batchEngine := newTestEngine(t, testParams())
+		defer batchEngine.Close()
+		_, results := batchEngine.VerifyHeaders(newTestReader(testConfig(), genesis), c.batch, seals)
+		validPrefix := true
 		for i, header := range c.batch {
 			var batchErr error
 			select {
@@ -324,7 +327,16 @@ func TestVerifyHeadersBatchMatchesSingle(t *testing.T) {
 			case <-time.After(time.Minute):
 				t.Fatalf("%s: no result for header %d", c.name, i+1)
 			}
-			single := newTestEngine(t, testParams()).VerifyHeader(newTestReader(testConfig(), genesis, c.batch[:i]...), header, true)
+			validPrefix = validPrefix && batchErr == nil
+			if _, ok := batchEngine.keys.Peek(header.Hash()); ok != validPrefix {
+				t.Fatalf("%s: unexpected batch memo at height %d", c.name, i+1)
+			}
+			singleEngine := newTestEngine(t, testParams())
+			single := singleEngine.VerifyHeader(newTestReader(testConfig(), genesis, c.batch[:i]...), header, true)
+			if _, ok := singleEngine.keys.Peek(header.Hash()); ok != (single == nil) {
+				t.Fatalf("%s: unexpected single memo at height %d", c.name, i+1)
+			}
+			singleEngine.Close()
 			if !sameError(batchErr, single) {
 				t.Errorf("%s: header %d: batch %v, single %v", c.name, i+1, batchErr, single)
 			}

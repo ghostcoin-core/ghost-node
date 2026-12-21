@@ -132,13 +132,20 @@ Tests use E = 8 and L = 4.
 
 ## Memory
 
-At most three caches (3 × 256 MiB) are resident in the process, shared by
-every engine: the current key, the next one around a key change, and one for a
-side branch. The least recently used free cache is evicted and freed through
-the library. A cache in use by a verification or a sealer is never evicted; a
-caller that needs a fourth key while all three are in use waits. All
-verifications and sealing threads share one cache per key, each with its own
-VM.
+The node keeps at most three caches of 256 MiB across all engines. It
+reserves space for the canonical epoch needed by the next block and the
+preceding epoch when available. Other branches and older blocks use
+remaining space. At most one background allocation runs at once. A held
+cache always survives until its users finish. If a long-lived sealer holds
+the last ordinary slot after a branch change, the allocator can lend an
+idle reservation, preferring the older one. Each worker has its own VM.
+
+At most two indexed canonical lookups per batch supply eviction preferences
+only. The verification key still comes from the header's own branch. Key
+walks can share tentative results inside a batch, up to 32,768 entries.
+Only successful seal checks enter the shared memo. Batch publication stops
+at the first error even if later workers finish earlier. This scheduling
+policy never substitutes a key or skips a seal.
 
 ## How it was checked
 

@@ -96,11 +96,21 @@ func (byHash batchHeaders) lookup(chain consensus.ChainHeaderReader) headerLooku
 
 // keyOf returns the RandomX key of a header: the hash of its ancestor at the
 // seed height, found by following parent hashes on the header's own branch.
-// Results are remembered per header hash, for the header and for every
-// ancestor passed on the way that shares its seed height. Every ancestor is
-// found by hash and the number it must have, so a header claiming a false
-// number cannot leave a wrong key remembered for a real ancestor.
+// A lookup itself never changes the shared memo. Only a caller that has
+// verified the seal can publish an entry there.
 func (r *RandomX) keyOf(lookup headerLookup, header *types.Header) (common.Hash, error) {
+	return r.resolveKey(lookup, header, nil)
+}
+
+// resolveKey can reuse unverified results within this batch only. Never
+// promote an ancestor just because it was visited on a successful walk.
+func (r *RandomX) resolveKey(lookup headerLookup, header *types.Header, local map[common.Hash]common.Hash) (common.Hash, error) {
+	knownKey := func(hash common.Hash) (common.Hash, bool) {
+		if key, ok := local[hash]; ok {
+			return key, true
+		}
+		return r.keys.Peek(hash)
+	}
 	number := header.Number.Uint64()
 	seed := r.seedHeight(number)
 	if number == seed {
@@ -108,7 +118,7 @@ func (r *RandomX) keyOf(lookup headerLookup, header *types.Header) (common.Hash,
 		return header.Hash(), nil
 	}
 	hash := header.Hash()
-	if key, ok := r.keys.Get(hash); ok {
+	if key, ok := knownKey(hash); ok {
 		return key, nil
 	}
 	var (
@@ -123,7 +133,7 @@ func (r *RandomX) keyOf(lookup headerLookup, header *types.Header) (common.Hash,
 			key = cur.ParentHash
 			break
 		}
-		if known, ok := r.keys.Get(cur.ParentHash); ok && r.seedHeight(parentNumber) == seed {
+		if known, ok := knownKey(cur.ParentHash); ok && r.seedHeight(parentNumber) == seed {
 			key = known
 			break
 		}
@@ -131,14 +141,49 @@ func (r *RandomX) keyOf(lookup headerLookup, header *types.Header) (common.Hash,
 		if parent == nil {
 			return common.Hash{}, consensus.ErrUnknownAncestor
 		}
-		if r.seedHeight(parentNumber) == seed {
+		if local != nil && len(local)+len(walked) < keyMemoSize && r.seedHeight(parentNumber) == seed {
 			walked = append(walked, cur.ParentHash)
 		}
 		cur = parent
 	}
-	r.keys.Add(hash, key)
-	for _, h := range walked {
-		r.keys.Add(h, key)
+	if local != nil && len(local) < keyMemoSize {
+		local[hash] = key
+		for _, h := range walked {
+			if len(local) >= keyMemoSize {
+				break
+			}
+			local[h] = key
+		}
 	}
 	return key, nil
+}
+
+// protectRecent only supplies eviction hints. The hash used to verify a
+// header is always resolved on its own branch, never by canonical height.
+// The next block's epoch includes the switchover at the lag boundary.
+// This costs at most two indexed reads once per batch, at any chain age.
+func (r *RandomX) protectRecent(chain consensus.ChainHeaderReader) {
+	tip := chain.CurrentHeader()
+	if tip == nil || tip.Number == nil || !tip.Number.IsUint64() {
+		return
+	}
+	height := tip.Number.Uint64()
+	if height == ^uint64(0) {
+		return
+	}
+	current := r.seedHeight(height + 1)
+	head := numbered(chain.GetHeaderByNumber(current), current)
+	if head == nil {
+		return
+	}
+	preferred := recentKeys{count: 1}
+	preferred.keys[0] = head.Hash()
+	if current >= r.epochLength {
+		prev := current - r.epochLength
+		if h := numbered(chain.GetHeaderByNumber(prev), prev); h != nil && h.Hash() != preferred.keys[0] {
+			preferred.count = 2
+			preferred.keys[1] = h.Hash()
+		}
+	}
+	r.caches.protect(preferred)
 }
