@@ -1746,6 +1746,13 @@ main() {
 		check_not_older "$release_build"
 	fi
 	approve_running
+	# The shell keeps the lock until activation returns. Do not pass
+	# its descriptor to the node, service manager or browser. A child
+	# that outlives the installer would otherwise block future updates.
+	activate_release 9>&-
+}
+
+activate_release() {
 	asset="ghost-node-$os-$arch.tar.gz"
 	say "downloading $asset"
 	fetch "$release_url/$asset" "$work/$asset"
