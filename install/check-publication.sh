@@ -17,10 +17,6 @@ positive='^[1-9][0-9]*$'
   refuse "invalid identifiers"
 build=$(build_of "$TAG") || refuse "invalid release tag"
 [[ $SHA =~ ^[a-f0-9]{40}$ && $build -gt 0 ]] || refuse "invalid release revision"
-tag_commit=$(gh api "$repo/git/ref/tags/$TAG" --jq .object.sha)
-main=$(gh api "$repo/git/ref/heads/main" --jq .object.sha)
-[[ $tag_commit = "$SHA" && $main = "$SHA" ]] || refuse "the lightweight tag must point to current main"
-
 run=$(gh api "$repo/actions/runs/$CANDIDATE")
 candidate_file=$(gh api "$repo/actions/artifacts/$ARTIFACT")
 reviews=$(gh api "$repo/actions/runs/$GITHUB_RUN_ID/approvals")
@@ -46,3 +42,10 @@ while IFS= read -r previous; do
     refuse "a release at or above this version already exists"
   fi
 done <<<"$tags"
+
+# Take the final live references after the slower checks, including all
+# pages of history. The branch endpoint returns protection and its commit
+# together. A workflow's creation-time protection flag alone is insufficient.
+tag_commit=$(gh api "$repo/git/ref/tags/$TAG" --jq .object.sha)
+main=$(gh api "$repo/branches/main" --jq 'select(.name == "main" and .protected == true) | .commit.sha')
+[[ $tag_commit = "$SHA" && $main = "$SHA" ]] || refuse "the lightweight tag must point to current protected main"

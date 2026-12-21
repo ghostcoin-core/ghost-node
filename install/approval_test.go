@@ -422,12 +422,15 @@ func TestPublicationReceipts(t *testing.T) {
 	const fake = `#!/usr/bin/env bash
 set -eu
 case "$*" in
-  *git/ref/tags/*) echo "$TAG_SHA";;
-  *git/ref/heads/main*) echo "$HEAD_SHA";;
+  *git/ref/tags/*) test -f "$ORDER.history"; touch "$ORDER.tag"; echo "$TAG_SHA";;
+  *branches/main*)
+    test -f "$ORDER.tag"
+    [[ $* == *".protected == true"* ]]
+    if [[ $PROTECTED = true ]]; then echo "$HEAD_SHA"; fi;;
   *runs/15/approvals) echo "$REVIEWS";;
   *runs/12) echo "$RUN";;
   *artifacts/14) echo "$BLOB";;
-  *releases*) echo "$PREVIOUS";;
+  *releases*) touch "$ORDER.history"; echo "$PREVIOUS";;
   *) exit 1;;
 esac
 `
@@ -445,6 +448,7 @@ esac
 		{"other head", "HEAD_SHA", "other"},
 		{"tag moved", "TAG_SHA", "other"},
 		{"unprotected", "GITHUB_REF_PROTECTED", "false"},
+		{"protection removed after dispatch", "PROTECTED", "false"},
 		{"retry", "GITHUB_RUN_ATTEMPT", "2"},
 		{"wrong version", "TAG", "v1.2.0"},
 		{"invalid run", "CANDIDATE", "12/other"},
@@ -468,7 +472,7 @@ esac
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("bash", "check-publication.sh")
 			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "GITHUB_REPOSITORY=example/node", "GITHUB_RUN_ID=15", "GITHUB_ACTOR_ID=13",
-				"GITHUB_REF=refs/heads/main", "GITHUB_REF_PROTECTED=true", "GITHUB_RUN_ATTEMPT=1",
+				"ORDER=" + t.TempDir() + "/check", "PROTECTED=true", "GITHUB_REF=refs/heads/main", "GITHUB_REF_PROTECTED=true", "GITHUB_RUN_ATTEMPT=1",
 				"TAG=v1.1.0", "CANDIDATE=12", "ARTIFACT=14", "SHA=" + revision, "TAG_SHA=" + revision, "HEAD_SHA=" + revision,
 				"RUN=" + run, "BLOB=" + blob, "REVIEWS=" + reviews, "PREVIOUS=v1.0.9"}
 			if tc.field != "" {
