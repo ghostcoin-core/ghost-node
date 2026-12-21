@@ -1531,10 +1531,20 @@ func checkUpdatedTo(t *testing.T, env *installEnv, rs *releaseServer, newGeth []
 		delete(before, name)
 		delete(after, name)
 	}
-	if !sameFiles(before, after) {
-		t.Fatalf("the update changed more than geth, the update script and the build number: had %v, has %v", before, after)
-	}
 	newestScript := rs.file(t, "install.sh")
+	// A numbered update must also advance the exact approval record.
+	// Derive it from the served bytes independently of the installer.
+	if build := scriptBuild(t, newestScript); build != "0" {
+		root := regexp.MustCompile(`(?m)^update_root=(\S+)$`).FindAllStringSubmatch(newestScript, -1)
+		if len(root) != 1 {
+			t.Fatal("expected a single approval root")
+		}
+		record := build + " " + sha256Hex([]byte(newestScript)) + " " + root[0][1] + "\n"
+		before["update-approval"] = sha256.Sum256([]byte(record))
+	}
+	if !sameFiles(before, after) {
+		t.Fatal("the updated files do not match the approved release and previous configuration")
+	}
 	updater := readFile(t, filepath.Join(base, "update"))
 	if !strings.Contains(updater, "release_url=${GHOST_RELEASE_URL:-"+releaseURLOf(t, newestScript)+"}\n") {
 		t.Fatal("the update script is not the newest release's installer after the update")
@@ -1577,6 +1587,9 @@ func checkUpdatedTo(t *testing.T, env *installEnv, rs *releaseServer, newGeth []
 	}
 	if !strings.Contains(out, "the node is up to date") {
 		t.Fatal("the second update did not find the node up to date")
+	}
+	if got, ok := before["update-approval"]; ok && fileHash(t, filepath.Join(base, "update-approval")) != got {
+		t.Fatal("a repeat update changed the approval")
 	}
 	if got := strings.Count(env.calls(t), restart); got != restarts+1 || env.servicePID(t) != newPID {
 		t.Fatal("an update with nothing new restarted the node")
