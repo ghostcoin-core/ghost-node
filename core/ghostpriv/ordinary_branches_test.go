@@ -113,6 +113,7 @@ func TestRealProofOrdinaryAlternatives(t *testing.T) {
 		f.insert(chain, blocks[:2])
 		firstEnv, starting := nextEnv(t, chain, blocks[0].Header(), bundleMiner)
 		raw := envelope(t, first)
+		ghostprivtest.CheckSettlement(t, starting, firstEnv, ghosttree.Coin, raw)
 		ghostprivtest.CheckRevealRollback(t, starting, ghosttree.Coin, marker, func(state ghostpriv.StateDB) error {
 			return ghostpriv.ApplyReveal(state, firstEnv, ghostpriv.ActiveVerifier(), raw)
 		})
@@ -181,6 +182,7 @@ func TestRealProofOrdinaryAlternatives(t *testing.T) {
 		if head.CoinTreeRoot == nil || second.Root != *head.CoinTreeRoot {
 			t.Fatalf("%s second spend did not use the new coin root", tc.name)
 		}
+		ghostprivtest.CheckSettlement(t, st, env, ghosttree.Coin, envelope(t, second))
 		f.insert(chain, blocks[2:])
 		spent := checkPayment(blocks[2], second, 2)
 		if len(spent) != 2 || spent[0].Position != 2 || spent[0].Leaf != second.Remainder ||

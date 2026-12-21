@@ -540,6 +540,7 @@ func TestRealProofDataAlternatives(t *testing.T) {
 		}
 
 		revealEnv := &ghostpriv.BlockEnv{Header: d.blocks[2].Header(), Chain: chain, ChainID: d.gspec.Config.GetChainID(), Genesis: d.genesis.Hash()}
+		ghostprivtest.CheckSettlement(t, st, revealEnv, ghosttree.Data, tx.GhostDataRevealEnvelope())
 		ghostprivtest.CheckRevealRollback(t, st, ghosttree.Data, release.Marker, func(state ghostpriv.StateDB) error {
 			return ghostpriv.ApplyDataReveal(state, revealEnv, ghostpriv.ActiveVerifier(), tx.GhostDataRevealEnvelope())
 		})
