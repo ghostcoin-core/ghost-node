@@ -38,6 +38,8 @@ jobs:
       TAG: ${{ inputs.tag }}
       SHA: ${{ github.sha }}
       GOTOOLCHAIN: local
+      CANDIDATE: ${{ inputs.candidate_run }}
+      ARTIFACT: ${{ inputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,8 +47,6 @@ jobs:
       - name: Require a separate reviewer and the exact approved build
         env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE: ${{ inputs.candidate_run }}
-          ARTIFACT: ${{ inputs.artifact }}
         run: bash install/check-publication.sh
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -71,6 +71,10 @@ jobs:
           [[ ! -e dist/install.sh.root.sig && ! -L dist/install.sh.root.sig ]]
           printf '%s' "$APPROVAL" | base64 --decode > dist/install.sh.root.sig
           bash install/check-approval.sh dist "$RUNNER_TEMP/checkcandidate"
+      - name: Recheck the reviewed tag and main just before signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash install/check-publication.sh
       - name: Sign
         env:
           GHOST_RELEASE_SIGNING_KEY: ${{ secrets.GHOST_RELEASE_SIGNING_KEY }}
@@ -116,7 +120,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="$TAG"
-          test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$SHA"
+          bash install/check-publication.sh
           gh release create "$tag" dist/ghost-node-{linux,darwin}-{amd64,arm64}.tar.gz dist/ghost-node-{linux,darwin}-{amd64,arm64}.tar.gz.sig \
             dist/ghost-setup-windows-amd64.exe dist/ghost-setup-windows-amd64.exe.sig \
             dist/ghost-setup-windows-arm64.exe dist/ghost-setup-windows-arm64.exe.sig \
