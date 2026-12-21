@@ -578,3 +578,77 @@ func TestRealProofDataAlternatives(t *testing.T) {
 		}
 	}
 }
+
+// TestRealProofDataInclusion pairs each decision with its transaction inside
+// a block that also contains account transfers. The two indices exercise
+// different branches, including a shared high nibble at positions 16 to 18.
+func TestRealProofDataInclusion(t *testing.T) {
+	d := newRealData(t)
+	chain, err := core.NewBlockChain(rawdb.NewMemoryDatabase(), nil, d.gspec, nil, treeRootEngine{ethash.NewFaker()}, vm.Config{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chain.Stop()
+	signer := types.NewGhostAccountSigner(types.LatestSigner(d.gspec.Config), d.genesis.Hash())
+	to := common.Address{0x77}
+	nonce := uint64(len(d.commitTxs()))
+	transferGas := 21_000 + accountTxExtraGas
+	transfer := func() *types.Transaction {
+		tx := signAccountTransfer(signer, poolKey, nonce, &to, big.NewInt(1), big.NewInt(1_000_000_000), big.NewInt(100_000_000_000), transferGas, nil)
+		nonce++
+		return tx
+	}
+	mixed := func(pos int, r *ghostpriv.DataReveal) []*types.Transaction {
+		txs := make([]*types.Transaction, pos+2)
+		for i := range txs {
+			if i == pos {
+				txs[i] = d.dataTx(r)
+			} else {
+				txs[i] = transfer()
+			}
+		}
+		return txs
+	}
+	first := mixed(2, d.reveal)
+	second := mixed(17, d.revoke)
+	d.chain, d.blocks = chain, d.makeBlocks(first, second)
+	d.insert(1)
+	for _, tc := range []struct {
+		height, pos int
+		action      *ghostpriv.DataReveal
+		purpose     byte
+		txs         []*types.Transaction
+	}{
+		{2, 2, d.reveal, ghostpriv.PurposeReveal, first},
+		{3, 17, d.revoke, ghostpriv.PurposeRevoke, second},
+	} {
+		d.insert(tc.height)
+		block := chain.GetBlockByNumber(uint64(tc.height))
+		if block == nil || len(block.Transactions()) != len(tc.txs) || block.GasUsed() > ghost.MaxBlockGasLimit {
+			t.Fatalf("unexpected mixed block at %d", tc.height)
+		}
+		rs := chain.GetReceiptsByHash(block.Hash())
+		for _, i := range []int{tc.pos - 1, tc.pos, tc.pos + 1} {
+			receipt := ghostprivtest.ReceiptAt(t, block, rs, i)
+			if block.Transactions()[i].Hash() != tc.txs[i].Hash() {
+				t.Fatalf("unexpected transaction at %d", i)
+			}
+			if i != tc.pos {
+				if receipt.Type == types.GhostDataRevealTxType || len(receipt.Logs) != 0 {
+					t.Fatalf("neighbor at %d carries the decision", i)
+				}
+				continue
+			}
+			want := uint64(i)*transferGas + ghostpriv.GasData
+			if receipt.CumulativeGasUsed != want || len(receipt.Logs) != 1 {
+				t.Fatalf("decision at %d has gas %d and %d logs", i, receipt.CumulativeGasUsed, len(receipt.Logs))
+			}
+			log := receipt.Logs[0]
+			if log.Address != ghosttree.TreeAccount(ghosttree.Data) || len(log.Topics) != 2 ||
+				log.Topics[0] != ghosttree.K(ghostpriv.TagDataRevealReceipt) || log.Topics[1] != tc.action.Marker ||
+				!bytes.Equal(log.Data, append([]byte{tc.purpose}, tc.action.Verifier[:]...)) {
+				t.Fatalf("wrong decision at %d", i)
+			}
+		}
+	}
+}
