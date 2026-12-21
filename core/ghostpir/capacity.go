@@ -31,21 +31,23 @@ func recordBudget(memoryMiB uint64) (uint64, error) {
 	return (memoryMiB - fixedMiB) * 1024 / recordKiB, nil
 }
 
-type restoreHistory interface {
-	RestoreCount(ghosttree.Kind, common.Hash) (uint64, error)
-}
-
 // admitSnapshot reads four bounded counts before reading any page or opening
 // state. A single full tree already exceeds the largest supported budget, so
 // the first tree or list for each kind suffices even after rollover.
-func admitSnapshot(h restoreHistory, anchor common.Hash, memoryMiB uint64) (map[ghosttree.Kind]uint64, error) {
+func admitSnapshot(h *ghosttree.History, anchor common.Hash, memoryMiB uint64) (map[ghosttree.Kind]uint64, error) {
+	return admitCounts(memoryMiB, func(kind ghosttree.Kind) (uint64, error) {
+		return ghosttree.RestoreCount(h, kind, anchor)
+	})
+}
+
+func admitCounts(memoryMiB uint64, count func(ghosttree.Kind) (uint64, error)) (map[ghosttree.Kind]uint64, error) {
 	left, err := recordBudget(memoryMiB)
 	if err != nil {
 		return nil, err
 	}
 	counts := make(map[ghosttree.Kind]uint64, 4)
 	for _, kind := range []ghosttree.Kind{ghosttree.Coin, ghosttree.Data, ghosttree.CoinMarkers, ghosttree.DataMarkers} {
-		n, err := h.RestoreCount(kind, anchor)
+		n, err := count(kind)
 		if err != nil {
 			return nil, err
 		}
