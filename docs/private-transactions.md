@@ -651,6 +651,7 @@ eight synthetic reveal proofs in each batch, with the running digest carried
 forward. The linked test at `ghost-node` revision `d7817d791bc5` checked the
 production bundle key and verified the same padded proof (1,638,400 bytes)
 and 232 ordered inputs four times per round. This measures warm verification.
+The public root and stub are outside this measurement.
 It leaves open the cost of four distinct proofs, processing a whole block,
 sustained transaction throughput and the time a user waits for a reveal.
 

@@ -689,8 +689,8 @@ peers alike, and the miner builds neither. `types.CheckTxType` takes both,
 so a block that carries them is processed: the state processor and the
 chain maker of the tests (`core/chain_makers.go`) apply them.
 
-The verification time of the root proofs is in
-[root verification time](private-transactions.md#root-verification-time).
+The [root verification time](private-transactions.md#root-verification-time)
+measurement covers private bundle roots. Public root timing remains open.
 
 ## Block gas limit and message size
 
