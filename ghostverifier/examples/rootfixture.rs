@@ -18,10 +18,12 @@
 //! is the first ML-DSA-44 known-answer vector of ghost-proofs'
 //! tests/data/ml_dsa_44_vectors.txt, made under the context "ghost/tx/v1".
 //!
-//! Both are proven at the test shapes of ghost-proofs' own root tests
+//! By default both are proven at the test shapes of ghost-proofs' own root tests
 //! (blowup 2^2 to 2^3, one or two queries), far below spec 07's shapes: the
 //! keys are test keys, for tests only, and never a node's production key.
-//! The secrets, salts and zero-knowledge randomness are fixed.
+//! The optional --release-bundle mode produces just the reveal bundle at
+//! the release shape and checks its key against the compiled production
+//! pin. All openings, salts and proof seeds are public test values.
 //!
 //! TestRootFixtureInputs sends the network, genesis, fee and parent coin root
 //! from the signed commit on the Go test chain. Compare with fixed expectations
@@ -186,10 +188,30 @@ pub fn prove_bundle() -> BundleRoot {
 }
 
 pub fn prove_bundle_for(inputs: Inputs) -> BundleRoot {
+    bundle_at_shape(inputs, false)
+}
+
+fn bundle_at_shape(inputs: Inputs, production: bool) -> BundleRoot {
+    let (leaf_shape, per_batch, batches, wide, small) = if production {
+        (
+            LayerShape::WIDE,
+            layers::REVEALS_PER_BATCH,
+            layers::BATCHES_PER_ROOT,
+            LayerShape::WIDE,
+            LayerShape::SHRINK,
+        )
+    } else {
+        (TEST, 1, 1, LEAN, LEAN)
+    };
+    let report = |name: &str, key: &LayerKey| {
+        if production {
+            eprintln!("{name} estimated bytes {}", layers::modeled_prover_bytes(key));
+        }
+    };
     let params = inputs.params();
     let fee = amount_value(&inputs.fee).expect("valid amount");
     let shape = ScaleShape {
-        num_queries: TEST.num_queries,
+        num_queries: leaf_shape.num_queries,
         digest_elems: 9,
     };
     let opening = SaltedCoinOpening {
@@ -235,7 +257,7 @@ pub fn prove_bundle_for(inputs: Inputs) -> BundleRoot {
     .expect("an honest reveal proves");
     verify_coin_reveal_v2_scale_shaped(&params, &tx, &reveal, shape).expect("the reveal verifies");
 
-    let child = layers::RevealChild::new(TEST.num_queries);
+    let child = layers::RevealChild::new(leaf_shape.num_queries);
     let binding = layers::Binding::of(&params);
     let start = layers::START_DIGEST;
     let item = coin_reveal_v2_public_values(&params, &tx);
@@ -243,17 +265,29 @@ pub fn prove_bundle_for(inputs: Inputs) -> BundleRoot {
     let publics = layers::RevealChild::public_values(&params, &tx);
     let claim = Claim::of(&start, std::slice::from_ref(&publics));
 
-    let batch_key = layers::batch_key(&child, TEST, child.log_height(), 1, LEAN).expect("batch key");
-    let children = vec![(reveal.as_bytes().to_vec(), publics)];
+    let mut batch_key = layers::batch_key(&child, leaf_shape, child.log_height(), per_batch, wide).expect("batch key");
+    report("batch", &batch_key);
+    let children = [(reveal.as_bytes().to_vec(), publics)];
     let batch = layers::prove_batch(&batch_key, &child, &binding, 0, &start, &children, [0x62; 32]).expect("batch");
-    let root_key = layers::root_key(&batch_key, 1, LEAN).expect("root key");
+    let contents = std::slice::from_ref(&children[0].1);
+    layers::verify_batch(&batch_key, &binding, 0, &start, contents, &batch).expect("the batch verifies");
+    batch_key.release_prover_data();
+    let mut root_key = layers::root_key(&batch_key, batches, wide).expect("root key");
+    report("root", &root_key);
     let root = layers::prove_layer(&root_key, &batch_key, &binding, 0, &[(batch, claim)], [0x63; 32]).expect("root");
     drop(batch_key);
-    let shrink_key = layers::shrink_key(&root_key, LEAN).expect("shrink key");
+    layers::verify_layer(&root_key, &binding, 0, &claim, &root).expect("the root verifies");
+    root_key.release_prover_data();
+    let shrink_key = layers::shrink_key(&root_key, small).expect("shrink key");
+    let key = root_key_to_bytes(&shrink_key, RootPath::Bundle).expect("bundle root key bytes");
+    if production {
+        assert!(ghost_proofs::ffi::is_production_root_key(RootPath::Bundle, &key));
+    }
+    report("shrink", &shrink_key);
     let shrink = layers::prove_layer(&shrink_key, &root_key, &binding, 0, &[(root.clone(), claim)], [0x64; 32])
         .expect("shrink");
     layers::verify_layer(&shrink_key, &binding, 0, &claim, &shrink).expect("the shrink verifies");
-    let key = root_key_to_bytes(&shrink_key, RootPath::Bundle).expect("bundle root key bytes");
+    assert!(shrink.len() <= layers::PROOF_FIELD_BYTES);
     BundleRoot {
         params,
         fingerprint,
@@ -366,11 +400,12 @@ fn write(dir: &Path, name: &str, bytes: &[u8]) {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    let (inputs, destination) = match args.as_slice() {
-        [_, dir] => (Inputs::expected(), dir),
-        [_, request, dir] => (Inputs::read(Path::new(request)), dir),
+    let (inputs, destination, production) = match args.as_slice() {
+        [_, dir] => (Inputs::expected(), dir, false),
+        [_, request, dir] => (Inputs::read(Path::new(request)), dir, false),
+        [_, mode, request, dir] if mode == "--release-bundle" => (Inputs::read(Path::new(request)), dir, true),
         _ => {
-            eprintln!("usage: rootfixture [node-request] <folder>");
+            eprintln!("usage: rootfixture [[--release-bundle] node-request] <folder>");
             process::exit(2);
         }
     };
@@ -379,9 +414,12 @@ fn main() {
         eprintln!("create {}: {err}", dir.display());
         process::exit(1);
     }
-    let bundle = prove_bundle_for(inputs);
+    let bundle = bundle_at_shape(inputs, production);
     println!("bundle root: shrink proof of {} bytes", bundle.shrink.len());
     write(dir, "bundle_root.bin", &bundle_file(&bundle));
+    if production {
+        return;
+    }
     let public = prove_public();
     println!("public root: shrink proof of {} bytes", public.shrink.len());
     write(dir, "public_root.bin", &public_file(&public));

@@ -20,6 +20,8 @@ package ghostpriv_test
 
 import (
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"math/big"
@@ -83,37 +85,52 @@ func TestRegisteredPublicRootInputs(t *testing.T) {
 	}
 }
 
-// Reuse a public production-shape proof in CI. The optional slow run
-// verifies a fresh proof on the same exact inputs instead.
-func registeredProof(t *testing.T) []byte {
+// The optional slow jobs supply an uncompressed, freshly generated test
+// fixture. In CI, verify the same public example from the repository.
+func releaseRootBytes(t *testing.T, variable, saved string, limit int64) []byte {
 	t.Helper()
-	if path := os.Getenv("GHOST_REGISTERED_PROOF"); path != "" {
-		proof, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return proof
+	path := os.Getenv(variable)
+	compressed := path == ""
+	if compressed {
+		path = saved
 	}
-	f, err := os.Open("testdata/registered_public_root.bin.gz")
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	reader, err := gzip.NewReader(f)
-	if err != nil {
-		t.Fatal(err)
+	var r io.Reader = f
+	if compressed {
+		reader, err := gzip.NewReader(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		r = reader
 	}
-	defer reader.Close()
-	proof, err := io.ReadAll(io.LimitReader(reader, ghostpriv.ProofSize+1))
-	if err != nil {
-		t.Fatal(err)
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil || int64(len(data)) > limit || len(data) == 0 {
+		t.Fatalf("invalid release fixture of %d bytes: %v", len(data), err)
 	}
-	return proof
+	return data
+}
+
+// TestProductionBundleBlock accepts no injected verifier or fixture key.
+// The fixture carries a copy of the checked key only for comparison.
+func TestProductionBundleBlock(t *testing.T) {
+	useDefault(t)
+	data := releaseRootBytes(t, "GHOST_RELEASE_BUNDLE", "testdata/production_bundle_root.bin.gz", bundleFixtureHead+ghostpriv.ProofSize)
+	b := decodeBundleRoot(t, data)
+	sum := sha256.Sum256(b.key)
+	if hex.EncodeToString(sum[:]) != "b6c6f3118c1c1d601f4d4d37b070dabfcb2bfec05c5665608ae71f128fc146cf" {
+		t.Fatal("the proof generator used a different bundle root key")
+	}
+	checkBundleBlock(t, b, false)
 }
 
 // TestRegisteredPublicRootBlock uses the release verifier's compiled key.
 func TestRegisteredPublicRootBlock(t *testing.T) {
-	proof := registeredProof(t)
+	proof := releaseRootBytes(t, "GHOST_REGISTERED_PROOF", "testdata/registered_public_root.bin.gz", ghostpriv.ProofSize)
 	s, tx, in := registeredPayment(t)
 	if len(proof) == 0 || len(proof) > ghostpriv.ProofSize {
 		t.Fatalf("public root does not fit the block field: %d", len(proof))
