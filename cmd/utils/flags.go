@@ -572,6 +572,11 @@ var (
 	}
 
 	// EVM settings
+	GhostRestoreMiBFlag = &cli.Uint64Flag{
+		Name:     "ghost.restore-mib",
+		Usage:    "Serve private restore on the ghost RPC module with this memory budget in MiB (0 disables it)",
+		Category: flags.APICategory,
+	}
 	VMEnableDebugFlag = &cli.BoolFlag{
 		Name:     "vmdebug",
 		Usage:    "Record information useful for VM and contract debugging",
@@ -1701,6 +1706,9 @@ func SetEthConfig(ctx *cli.Context, stack *node.Node, cfg *ethconfig.Config) {
 	}
 	if ctx.IsSet(DocRootFlag.Name) {
 		cfg.DocRoot = ctx.String(DocRootFlag.Name)
+	}
+	if ctx.IsSet(GhostRestoreMiBFlag.Name) {
+		cfg.GhostRestoreMiB = ctx.Uint64(GhostRestoreMiBFlag.Name)
 	}
 	if ctx.IsSet(VMEnableDebugFlag.Name) {
 		// TODO(fjl): force-enable this in --dev mode

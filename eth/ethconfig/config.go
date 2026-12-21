@@ -187,6 +187,10 @@ type Config struct {
 	// Enables tracking of SHA3 preimages in the VM
 	EnablePreimageRecording bool
 
+	// GhostRestoreMiB opts in to private restore with a memory budget in MiB.
+	// Zero leaves ordinary wallet reads available without building snapshots.
+	GhostRestoreMiB uint64
+
 	// Miscellaneous options
 	DocRoot string `toml:"-"`
 

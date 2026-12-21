@@ -237,6 +237,10 @@ func BuildSnapshot(h *ghosttree.History, anchor *types.Header) (*Snapshot, error
 // dataMarkerRoot), or the build fails with ErrSnapshotRoots. With a nil
 // state it is BuildSnapshot.
 func BuildSnapshotAt(h *ghosttree.History, anchor *types.Header, st ghosttree.StateDB) (*Snapshot, error) {
+	return buildSnapshotAt(h, anchor, st, nil)
+}
+
+func buildSnapshotAt(h *ghosttree.History, anchor *types.Header, st ghosttree.StateDB, limits map[ghosttree.Kind]uint64) (*Snapshot, error) {
 	start := time.Now()
 	if anchor == nil || anchor.Number == nil || !anchor.Number.IsUint64() {
 		return nil, fmt.Errorf("%w: no anchor header", ErrSnapshotAnchor)
@@ -303,7 +307,7 @@ func BuildSnapshotAt(h *ghosttree.History, anchor *types.Header, st ghosttree.St
 		add(HintOverflowTable, t.Kind, t.TreeIndex, HintOverflowRecordSize, common.Hash{}, t.OverflowRecords())
 	}
 	if st != nil {
-		sets, err := BuildIndexSets(st, anchor)
+		sets, err := buildIndexSets(st, anchor, limits)
 		if err != nil {
 			return nil, err
 		}
@@ -336,10 +340,11 @@ func BuildSnapshotAt(h *ghosttree.History, anchor *types.Header, st ghosttree.St
 // when a reorganisation replaces the anchor block, so that the snapshot it
 // holds is always that of the head's own chain.
 type Snapshotter struct {
-	db    ethdb.Reader
-	h     *ghosttree.History
-	log   log.Logger
-	state StateSource // nil: snapshots without the indexed trees
+	db        ethdb.Reader
+	h         *ghosttree.History
+	log       log.Logger
+	state     StateSource // nil: snapshots without the indexed trees
+	memoryMiB uint64      // positive when used by a restore server
 
 	mu       sync.Mutex // serialises Update
 	cur      atomic.Pointer[Snapshot]
@@ -395,6 +400,15 @@ func (s *Snapshotter) Update(head *types.Header) (*Snapshot, bool, error) {
 	if old != nil && old.Header.Anchor == anchor.Hash() {
 		return old, false, nil
 	}
+	var limits map[ghosttree.Kind]uint64
+	if s.memoryMiB != 0 {
+		limits, err = admitSnapshot(s.h, anchor.Hash(), s.memoryMiB)
+		if err != nil {
+			// Release a previous snapshot even if its anchor is still canonical.
+			s.cur.Store(nil)
+			return nil, false, err
+		}
+	}
 	var st ghosttree.StateDB
 	if s.state != nil {
 		if st, err = s.state(anchor); err != nil {
@@ -403,7 +417,7 @@ func (s *Snapshotter) Update(head *types.Header) (*Snapshot, bool, error) {
 	}
 	var snap *Snapshot
 	if err == nil {
-		snap, err = BuildSnapshotAt(s.h, anchor, st)
+		snap, err = buildSnapshotAt(s.h, anchor, st, limits)
 	}
 	if err != nil {
 		if old != nil {

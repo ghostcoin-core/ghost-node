@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
-	"runtime"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -68,7 +67,7 @@ func (s *Server) answerDecoded(ctx context.Context, client string, queryLen int,
 	snapshot := hex.EncodeToString(shape.Seed[:8])
 	ans := make([]uint32, shape.Rows*N)
 	// Leave at least half the CPUs free for consensus, P2P and cheap RPCs.
-	workers := max(1, runtime.GOMAXPROCS(0)/2)
+	workers := restoreWorkers()
 	parallelWorkers(shape.Rows, workers, func(lo, hi int) {
 		acc := newAccumulator()
 		for r := lo; r < hi; r++ {
@@ -122,6 +121,12 @@ func (s *BulkServer) QueryContext(ctx context.Context, client string, i int, que
 		s.log.Debug("Refused PIR restore request", "client", client, "request", "query", "err", err)
 		return nil, err
 	}
+	// Keep this gate across decoding, arithmetic and encoding. A second
+	// client must not claim another pool or retain another old snapshot.
+	if !s.mu.TryLock() {
+		return nil, ErrRestoreBusy
+	}
+	defer s.mu.Unlock()
 	st := s.cur.Load()
 	if st == nil {
 		return nil, ErrNoSnapshot

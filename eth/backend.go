@@ -107,7 +107,7 @@ type Ethereum struct {
 
 	treeHistory *ghosttree.History // Leaves and notes of the commitment trees, served in pages
 	ghostAPI    bool               // Whether the HTTP or WebSocket module list names the ghost namespace
-	restore     *restoreService    // The PIR restore server, kept at the head; nil without the ghost namespace
+	restore     *restoreService    // The PIR restore server, kept at the head; nil unless explicitly enabled
 }
 
 // New creates a new Ethereum object (including the
@@ -263,13 +263,11 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 	}
 	eth.bloomIndexer.Start(eth.blockchain)
 
-	// A node that serves the ghost namespace also serves the private
-	// restore: a PIR snapshot of its head, rebuilt every 20 blocks.
-	if eth.ghostAPI {
-		if eth.restore, err = newRestoreService(chainDb, eth.blockchain, eth.treeHistory); err != nil {
-			eth.blockchain.Stop()
-			return nil, err
-		}
+	// The ordinary wallet methods need the tree history, not a PIR snapshot.
+	eth.restore, err = newRestoreService(chainDb, eth.blockchain, eth.treeHistory, eth.ghostAPI, config.GhostRestoreMiB)
+	if err != nil {
+		eth.blockchain.Stop()
+		return nil, err
 	}
 
 	if config.TxPool.Journal != "" {
@@ -378,8 +376,10 @@ func (s *Ethereum) APIs() []rpc.API {
 			rpc.API{Namespace: "ghost", Service: ethapi.NewGhostAPI(s.treeHistory)},
 			rpc.API{Namespace: "ghost", Service: ethapi.NewGhostBucketAPI(s.treeHistory)},
 			rpc.API{Namespace: "ghost", Service: ethapi.NewGhostEscrowAPI(s.APIBackend)},
-			rpc.API{Namespace: "ghost", Service: ethapi.NewGhostRestoreAPI(s.restore.server)},
 		)
+		if s.restore != nil {
+			apis = append(apis, rpc.API{Namespace: "ghost", Service: ethapi.NewGhostRestoreAPI(s.restore.server)})
+		}
 	}
 
 	// Append all the local APIs and return

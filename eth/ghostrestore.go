@@ -17,6 +17,7 @@
 package eth
 
 import (
+	"errors"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/core"
@@ -40,8 +41,14 @@ type restoreService struct {
 
 // newRestoreService serves the snapshots of the chain's tree history,
 // reading the indexed trees and block lookup lists from its state.
-func newRestoreService(db ethdb.Reader, chain *core.BlockChain, history *ghosttree.History) (*restoreService, error) {
-	server, err := ghostpir.NewBulkServer(db, history, ghostpir.DefaultBudget, nil)
+func newRestoreService(db ethdb.Reader, chain *core.BlockChain, history *ghosttree.History, enabled bool, memoryMiB uint64) (*restoreService, error) {
+	if memoryMiB == 0 {
+		return nil, nil
+	}
+	if !enabled {
+		return nil, errors.New("private restore requires ghost in the HTTP or WebSocket modules")
+	}
+	server, err := ghostpir.NewBoundedBulkServer(db, history, ghostpir.DefaultBudget, memoryMiB, nil)
 	if err != nil {
 		return nil, err
 	}

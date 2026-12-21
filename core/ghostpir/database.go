@@ -254,9 +254,13 @@ func (db *Database) rowProduct(acc *accumulator, r int, v [][]uint64, dst []uint
 	}
 }
 
-// parallel runs f over [0, n) split into contiguous ranges, one per CPU.
+// Limit both preprocessing and query arithmetic to half the CPUs, at least one.
+func restoreWorkers() int {
+	return min(8, max(1, runtime.GOMAXPROCS(0)/2))
+}
+
 func parallel(n int, f func(lo, hi int)) {
-	parallelWorkers(n, runtime.GOMAXPROCS(0), f)
+	parallelWorkers(n, restoreWorkers(), f)
 }
 
 // parallelWorkers runs f over [0, n) split across at most maxWorkers workers.

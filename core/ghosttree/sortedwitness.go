@@ -124,6 +124,13 @@ const sortedLimit = markerSetCapacity
 // memory, and fails when the leaves do not link up in ascending order or
 // the paths do not reproduce the set's stored root.
 func SortedWitnesses(st StateDB, set IndexedSet) (witnesses [][]byte, keys []common.Hash, root common.Hash, err error) {
+	return SortedWitnessesLimited(st, set, sortedLimit)
+}
+
+// SortedWitnessesLimited stops before collecting more than limit leaves,
+// including the sentinel. A server can bound even a state whose links
+// disagree with the number of records in its history.
+func SortedWitnessesLimited(st StateDB, set IndexedSet, limit uint64) (witnesses [][]byte, keys []common.Hash, root common.Hash, err error) {
 	if err := Release.Check(); err != nil {
 		return nil, nil, common.Hash{}, err
 	}
@@ -149,6 +156,9 @@ func SortedWitnesses(st StateDB, set IndexedSet) (witnesses [][]byte, keys []com
 	for {
 		if uint64(len(leaves)) >= sortedLimit {
 			return nil, nil, common.Hash{}, s.corrupt("more than %d linked leaves", sortedLimit)
+		}
+		if uint64(len(leaves)) >= limit {
+			return nil, nil, common.Hash{}, fmt.Errorf("restore index exceeds the limit of %d leaves", limit)
 		}
 		if _, dup := seen[pos]; dup {
 			return nil, nil, common.Hash{}, s.corrupt("leaf %d linked twice", pos)

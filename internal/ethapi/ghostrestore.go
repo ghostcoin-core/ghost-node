@@ -48,7 +48,7 @@ func NewGhostRestoreAPI(server *ghostpir.BulkServer) *GhostRestoreAPI {
 }
 
 // ghostRestoreQueryCost is the unit cost of one PIR answer on
-// ghostRestoreReads: at most two PIR queries run concurrently.
+// ghostRestoreReads. The server also admits just one heavy computation.
 const ghostRestoreQueryCost = ghostRestoreUnits / 2
 
 var errNoRestoreServer = errors.New("restore server unavailable")
@@ -95,7 +95,7 @@ func restoreClient(ctx context.Context) string {
 // restoreError gives a refusal for the restore server's budget the JSON-RPC
 // code of a limit (-32005), so that a client knows to try again later.
 func restoreError(err error) error {
-	if errors.Is(err, ghostpir.ErrClientBudget) || errors.Is(err, ghostpir.ErrTotalBudget) {
+	if errors.Is(err, ghostpir.ErrClientBudget) || errors.Is(err, ghostpir.ErrTotalBudget) || errors.Is(err, ghostpir.ErrRestoreBusy) {
 		return &limitError{err.Error()}
 	}
 	return err

@@ -119,8 +119,40 @@ marker with the head.
 
 ## Private restore
 
-A node that serves the `ghost` namespace also runs a PIR restore server
-(`core/ghostpir`, `eth/ghostrestore.go`). It keeps a snapshot of its
+The default node serves the ordinary wallet reads above when the `ghost`
+module is enabled. It builds **no private restore snapshot**. The additional
+`ghost_restore*` methods are available only on dedicated providers. Clients
+using private restore must select a provider that advertises those methods.
+A refusal must never trigger a fallback that sends a wallet's private query
+in the clear.
+
+A provider enables the `ghost` module on HTTP or WebSocket and sets
+`--ghost.restore-mib 16384`, or `GhostRestoreMiB = 16384` under `[Eth]`.
+Zero is off. Other values must be between 65 and 1,048,576 MiB. Use a host
+with room for this reservation **in addition** to the node, its caches, the
+runtime and the operating system. The example reserves 16 GiB and admits
+up to 174,080 records across the two note trees and the two spent lists.
+Use at least two logical CPUs to keep a CPU free for validation.
+
+Before reading pages or opening state, the server checks four counts at
+the canonical anchor. Each takes at most 33 position lookups at depth 32,
+independent of the age of the chain. The reservation is 64 MiB plus 96 KiB
+per record. It allows for the old and new snapshots, expanded cells, index
+and witness records, padding and scratch space. This admission rule bounds
+the history used to construct a snapshot. It does not limit the resident
+memory of the entire process. A full first tree exceeds even the maximum
+budget. An oversized anchor clears the snapshot and logs a refusal. The
+regular node keeps validating blocks. To measure refusal allocations at
+the one-year and five-year fixture counts, run
+`go test -run '^$' -bench '^BenchmarkRestoreAdmission$' -benchmem ./core/ghostpir`.
+This benchmark uses counts and never constructs those databases.
+
+Rebuilds and queries share a single work slot. A busy query returns
+`-32005` and can be retried. Arithmetic uses at most half of GOMAXPROCS,
+rounded down, with a minimum of one worker and a maximum of eight. Ordinary
+wallet reads have their own request budget.
+
+The private restore server (`core/ghostpir`, `eth/ghostrestore.go`) keeps a snapshot of its
 canonical head, anchored at the last block whose number is a multiple of 20,
 rebuilt when the head enters the next interval or a reorganisation replaces
 the anchor. Nothing in it is keyed by a tag, a marker, a position or a note:
@@ -161,8 +193,8 @@ answer grows with the square root of its database: the test
 and 67 MB at 100,000.
 
 Every call is charged to the restore server's budget (`DefaultBudget`: 256
-requests a minute a client, 4,096 from all clients) and to the ghost read
-limits above, a PIR answer at half the node's read units. A request past the
+requests a minute a client, 4,096 from all clients) and to the separate
+restore read limit, with a PIR answer charged half the restore read units. A request past the
 budget is refused with code `-32005` and does no work.
 
 ## Not served
