@@ -21,6 +21,7 @@ import (
 	"errors"
 	"math"
 	"math/big"
+	"math/bits"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -531,5 +532,70 @@ func TestMembershipPathVerifiesAgainstHeaderAlone(t *testing.T) {
 	other := EmptyRoot(Coin)
 	if VerifyMembership(&types.Header{CoinTreeRoot: &other, DataTreeRoot: &dataRoot}, Coin, 2, coinLeaves[2], path) {
 		t.Error("verifies against the empty tree's header")
+	}
+}
+
+// TestFrontierReadSet covers every carry length in a small tree. Inactive
+// words need not be empty. Stale values survive a partial-tree append and
+// are cleared at rollover. The next write must also see its previous value.
+func TestFrontierReadSet(t *testing.T) {
+	const depth = 8
+	p := Params{Depth: depth}
+	for _, kind := range []Kind{Coin, Data} {
+		addr := TreeAccount(kind)
+		for n := uint64(0); n <= p.capacity(); n++ {
+			db := newState(t)
+			ensureAccount(db, addr)
+			db.SetState(addr, Slot(SlotLeafCount), word(n))
+			db.SetState(addr, Slot(SlotLastFilled), word(1))
+			if n == p.capacity() {
+				db.SetState(addr, Slot(SlotFinalRoot), testLeaf(77))
+			}
+			var want [depth]common.Hash
+			for l := range want {
+				want[l] = testLeaf(l + 100)
+				db.SetState(addr, Slot(uint64(SlotFrontier+l)), want[l])
+			}
+			var counted = countingState{StateDB: db}
+			s, err := load(p, &counted, kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := 4 + min(depth, bits.OnesCount64(n)+1)
+			if n == p.capacity() {
+				expected = 4 + depth
+			}
+			if counted.reads != expected {
+				t.Fatalf("%v count %d: reads %d, want %d", kind, n, counted.reads, expected)
+			}
+			for l, v := range want {
+				if n == p.capacity() || n>>l&1 == 1 || l == bits.TrailingZeros64(^n) {
+					if s.frontier[l] != v {
+						t.Fatalf("missing level %d at count %d", l, n)
+					}
+				}
+			}
+			leaf := testLeaf(1)
+			if n == p.capacity() {
+				want = [depth]common.Hash{leaf}
+			} else {
+				cur := leaf
+				for l := range want {
+					if n>>l&1 == 0 {
+						want[l] = cur
+						break
+					}
+					cur = node(kind, l, want[l], cur)
+				}
+			}
+			if _, err := appendLeaf(p, db, kind, 2, leaf); err != nil {
+				t.Fatal(err)
+			}
+			for l, v := range want {
+				if got := db.GetState(addr, Slot(uint64(SlotFrontier+l))); got != v {
+					t.Fatalf("%v count %d changed level %d unexpectedly", kind, n, l)
+				}
+			}
+		}
 	}
 }

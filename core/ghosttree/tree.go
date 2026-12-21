@@ -277,8 +277,15 @@ func load(p Params, st StateDB, kind Kind) (*treeState, error) {
 		return nil, fmt.Errorf("%w: %v last filled height out of range", ErrCorruptTreeState, kind)
 	}
 	s.finalRoot = st.GetState(addr, Slot(SlotFinalRoot))
+	// Set bits are live subtrees. Adding one sets the first clear bit,
+	// whose old word store compares on the next append. All other inactive
+	// words stay identical in old and new, so neither needs to load them.
+	// Rollover clears the whole frontier, including those stale words.
+	needed := s.count | (s.count + 1)
 	for l := 0; l < p.Depth; l++ {
-		s.frontier[l] = st.GetState(addr, Slot(uint64(SlotFrontier+l)))
+		if s.count == p.capacity() || needed>>l&1 == 1 {
+			s.frontier[l] = st.GetState(addr, Slot(uint64(SlotFrontier+l)))
+		}
 	}
 	if s.count == p.capacity() {
 		if s.finalRoot == (common.Hash{}) {
