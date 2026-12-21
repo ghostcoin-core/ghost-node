@@ -245,6 +245,50 @@ exec 9>&-
 	}
 }
 
+// A service can live beyond main. Use a disposable command instead of
+// starting a node and check that only the installer holds the kernel lock.
+func TestOfflineLockStaysWithInstaller(t *testing.T) {
+	root, key := newSigner(t), newSigner(t)
+	verifier := builtVerifier(t)
+	server := serveRelease(t, "linux", nil, nil, verifier)
+	env := newInstallEnv(t, envOptions{systemctl: stubSystemctl})
+	path := writeScript(t, key, sha256Hex(verifier))
+	pinRelease(t, path, server.downloadURL(firstTag))
+	setBuild(t, path, "1")
+	approveScript(t, path, root, time.Now().Add(-time.Minute))
+	editScript(t, path, func(s string) string {
+		const trailer = "main \"$@\" </dev/null\n"
+		if !strings.HasSuffix(s, trailer) {
+			t.Fatal("installer trailer changed")
+		}
+		return strings.TrimSuffix(s, trailer) + `
+activate_release() {
+    if "$verifier" --lock 0>>"$HOME/.ghost-node-activation.lock"; then
+        echo 'lock released too soon' >&2
+        exit 1
+    fi
+    sh -c '
+        for fd in /proc/self/fd/*; do
+            if [ "$fd" -ef "$HOME/.ghost-node-activation.lock" ]; then
+                echo "activation lock inherited" >&2
+                exit 1
+            fi
+        done
+    '
+    echo 'isolated activation'
+}
+` + trailer
+	})
+	serveInstaller(t, server, key, path)
+	signApproval(t, server, root)
+	for range 2 {
+		out, err := env.run(t, path, server, true, "GHOST_RELEASE_URL=")
+		if err != nil || !strings.Contains(out, "isolated activation") {
+			t.Fatalf("lock isolation: %v %s", err, out)
+		}
+	}
+}
+
 // Use the actual tag pinning and publication checks. No release credentials
 // are needed, and the fixture never executes a candidate file.
 func TestOfflinePublication(t *testing.T) {
