@@ -37,6 +37,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -60,6 +61,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/cloudflare/circl/sign/slhdsa"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -145,8 +148,9 @@ func sha256Hex(blob []byte) string {
 
 // signer is an ed25519 test release key, made for one test.
 type signer struct {
-	pub  ed25519.PublicKey
-	priv ed25519.PrivateKey
+	pub      ed25519.PublicKey
+	priv     ed25519.PrivateKey
+	approval *slhdsa.PrivateKey
 }
 
 func newSigner(t *testing.T) *signer {
@@ -155,11 +159,37 @@ func newSigner(t *testing.T) *signer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &signer{pub, priv}
+	return &signer{pub: pub, priv: priv}
 }
 
 func (s *signer) sign(archive []byte) []byte {
 	return ed25519.Sign(s.priv, archive)
+}
+
+func (s *signer) pin(t *testing.T) string {
+	t.Helper()
+	if s.approval == nil {
+		_, priv, err := slhdsa.GenerateKey(rand.Reader, slhdsa.SHAKE_128s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.approval = &priv
+	}
+	pq, err := s.approval.PublicKey().MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(s.pem(t), "\n")[1] + "." + base64.StdEncoding.EncodeToString(pq)
+}
+
+func (s *signer) approve(t *testing.T, script []byte) []byte {
+	t.Helper()
+	s.pin(t)
+	sig, err := slhdsa.SignDeterministic(s.approval, slhdsa.NewMessage(script), []byte("ghost-node/installer-approval/v1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(s.sign(script), sig...)
 }
 
 func (s *signer) pem(t *testing.T) string {
@@ -1680,14 +1710,14 @@ func TestInstallScriptUpdatesToNewerRelease(t *testing.T) {
 func approveScript(t *testing.T, path string, root *signer, issued time.Time) {
 	t.Helper()
 	editScript(t, path, func(s string) string {
-		s = strings.Replace(s, "\nupdate_root=UNCONFIGURED\n", "\nupdate_root="+strings.Split(root.pem(t), "\n")[1]+"\n", 1)
+		s = strings.Replace(s, "\nupdate_root=UNCONFIGURED\n", "\nupdate_root="+root.pin(t)+"\n", 1)
 		return strings.Replace(s, "\nupdate_issued=0\n", fmt.Sprintf("\nupdate_issued=%d\n", issued.Unix()), 1)
 	})
 }
 
 func signApproval(t *testing.T, rs *releaseServer, authority *signer) {
 	t.Helper()
-	rs.setFile("install.sh.root.sig", authority.sign([]byte(rs.file(t, "install.sh"))))
+	rs.setFile("install.sh.root.sig", authority.approve(t, []byte(rs.file(t, "install.sh"))))
 }
 
 // TestInstallScriptRefusesOlderRelease installs a release carrying build

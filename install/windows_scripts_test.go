@@ -211,25 +211,22 @@ func TestWindowsInstallerScripts(t *testing.T) {
 		t.Error("install.ps1 is not one script block run at its last line")
 	}
 
-	// The README gives both lines, and they fetch these scripts' names.
-	readme, err := os.ReadFile("../README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range []string{
-		"irm https://get.specter.cash/win | iex",
-		`curl -fsSL https://get.specter.cash/cmd -o "%TEMP%\ghost-install.cmd" && "%TEMP%\ghost-install.cmd" && del "%TEMP%\ghost-install.cmd"`,
-	} {
-		if !strings.Contains(string(readme), line) {
-			t.Errorf("README.md does not give the line %s", line)
+	// No installation instructions should run a fresh network response.
+	for _, name := range []string{"../README.md", "../docs/public-testnet.md", "install.sh", "install.ps1", "install.cmd"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if regexp.MustCompile(`(?im)(curl|irm) .*(\| *(sh|iex)|&&.*install[.]cmd)`).Match(data) {
+			t.Errorf("unchecked download in %s", name)
 		}
 	}
 }
 
 // The one-line examples of GHOST_MINE_TO that each installer's header gives.
 var mineToExamples = []string{
-	"curl -fsSL https://get.specter.cash | GHOST_MINE_TO=0x... sh",
-	"$env:GHOST_MINE_TO='0x...'; irm https://get.specter.cash/win | iex",
+	"GHOST_MINE_TO=0x... sh ./checked.sh",
+	"$env:GHOST_MINE_TO='0x...'; ./checked.ps1",
 }
 
 // mineToConfig is the config a Windows script writes for GHOST_MINE_TO.
@@ -387,8 +384,8 @@ func TestWindowsInstallerScriptsMineTo(t *testing.T) {
 // The one-line examples of GHOST_MINE_THREADS that each installer's header
 // gives.
 var mineThreadsExamples = []string{
-	"curl -fsSL https://get.specter.cash | GHOST_MINE_THREADS=2 sh",
-	"$env:GHOST_MINE_THREADS='2'; irm https://get.specter.cash/win | iex",
+	"GHOST_MINE_THREADS=2 sh ./checked.sh",
+	"$env:GHOST_MINE_THREADS='2'; ./checked.ps1",
 }
 
 // TestMinerThreadsWindowsScripts checks that the Windows scripts read
@@ -496,7 +493,7 @@ func TestMinerThreadsWindowsScripts(t *testing.T) {
 
 // noDashboardExample is the one-line example of GHOST_NO_DASHBOARD that each
 // Windows installer's header gives.
-const noDashboardExample = "$env:GHOST_NO_DASHBOARD='1'; irm https://get.specter.cash/win | iex"
+const noDashboardExample = "$env:GHOST_NO_DASHBOARD='1'; ./checked.ps1"
 
 // TestWindowsDashboardScripts checks that the Windows scripts read
 // GHOST_DASH_PORT: they refuse what is not a port number before they

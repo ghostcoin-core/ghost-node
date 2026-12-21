@@ -43,6 +43,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/cloudflare/circl/sign/slhdsa"
 	"github.com/gofrs/flock"
 
 	"github.com/ethereum/go-ethereum/install/internal/approval"
@@ -121,6 +122,8 @@ func gethArchive(t *testing.T, body string) []byte {
 // releaseServer serves release files over TLS and counts the requests.
 type releaseServer struct {
 	root  *signer
+	pq    slhdsa.PrivateKey
+	t     *testing.T
 	build uint64
 	*httptest.Server
 	mu       sync.Mutex
@@ -131,7 +134,11 @@ type releaseServer struct {
 
 func newReleaseServer(t *testing.T) *releaseServer {
 	t.Helper()
-	rs := &releaseServer{root: newSigner(t), files: make(map[string][]byte)}
+	_, pq, err := slhdsa.GenerateKey(rand.Reader, slhdsa.SHAKE_128s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := &releaseServer{root: newSigner(t), pq: pq, t: t, files: make(map[string][]byte)}
 	rs.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rs.mu.Lock()
 		defer rs.mu.Unlock()
@@ -170,11 +177,19 @@ func (rs *releaseServer) publishBuild(s *signer, archive, setup []byte, build ui
 		rs.files[name] = blob
 		rs.files[name+".sig"] = ed25519.Sign(s.priv, blob)
 	}
-	rs.files["install.sh.root.sig"] = ed25519.Sign(rs.root.priv, script)
+	sig, err := slhdsa.SignDeterministic(&rs.pq, slhdsa.NewMessage(script), []byte("ghost-node/installer-approval/v1"))
+	if err != nil {
+		rs.t.Fatal(err)
+	}
+	rs.files["install.sh.root.sig"] = append(ed25519.Sign(rs.root.priv, script), sig...)
 }
 func (rs *releaseServer) authority() string {
 	pub, _ := x509.MarshalPKIXPublicKey(rs.root.pub)
-	return base64.StdEncoding.EncodeToString(pub)
+	pq, err := rs.pq.PublicKey().MarshalBinary()
+	if err != nil {
+		rs.t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(pub) + "." + base64.StdEncoding.EncodeToString(pq)
 }
 func (rs *releaseServer) publishSigned(s *signer, archive, sig []byte) {
 	rs.publish(s, archive)

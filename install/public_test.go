@@ -108,7 +108,7 @@ chmod 700 "$STUB_DIR/tailscale"
 	publicName  = "box.tail1234.ts.net"
 	publicName2 = "node2.tail1234.ts.net"
 	loginStep   = "This is the one step the installer cannot do for you: Tailscale prints a login link below; open it in a browser, sign in to your own free Tailscale account, and allow Funnel when it asks."
-	rerunLine   = "run the line again, which is safe: curl -fsSL https://get.specter.cash | sh -s -- --public"
+	rerunLine   = "rerun the verified installer with sh ./checked.sh --public"
 	// modulesLine is the only module list a public node serves: ghost holds
 	// the wallet's read-only coin tree lookups. oldModulesLine is the list
 	// installers wrote before, which --public moves to modulesLine.
@@ -363,18 +363,24 @@ func TestInstallScriptPublic(t *testing.T) {
 	})
 }
 
-// TestInstallScriptPublicInstallsTailscaleAndLogsIn runs --public on a
-// computer without Tailscale where only root may turn lingering on: the
-// installer turns it on with sudo, installs Tailscale with its install
-// script, says plainly that the login is the volunteer's one step, and logs
-// in with sudo tailscale up.
-func TestInstallScriptPublicInstallsTailscaleAndLogsIn(t *testing.T) {
+func TestPublicRequiresInstalledTailscale(t *testing.T) {
 	rs, script := publicRelease(t, nodeRelease(t))
 	env := publicEnv(t)
-	for _, name := range []string{"tailscale", "tailscale-name"} {
-		if err := os.Remove(filepath.Join(env.stubs, name)); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Remove(filepath.Join(env.stubs, "tailscale")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runPublic(t, env, script, rs)
+	checkPublicFailed(t, env, out, err, "find Tailscale", "install Tailscale from a trusted package source first")
+	if strings.Contains(env.calls(t), "tailscale-install.sh") || strings.Contains(strings.Join(rs.servedFiles(), " "), "tailscale-install.sh") {
+		t.Fatal("fetched or executed a second installer")
+	}
+}
+
+func TestPublicLogsInWithInstalledTailscale(t *testing.T) {
+	rs, script := publicRelease(t, nodeRelease(t))
+	env := publicEnv(t)
+	if err := os.Remove(filepath.Join(env.stubs, "tailscale-name")); err != nil {
+		t.Fatal(err)
 	}
 	writeStub(t, env, "tailscale-login-name", publicName+".\n")
 	writeStub(t, env, "linger-needs-root", "")
@@ -400,10 +406,9 @@ func TestInstallScriptPublicInstallsTailscaleAndLogsIn(t *testing.T) {
 		return -1
 	}
 	linger := index("sudo loginctl enable-linger " + strings.TrimSpace(string(user)))
-	install := index("tailscale-install.sh ")
 	up := index("sudo tailscale up")
 	funnel := index("sudo " + funnelCall(env))
-	if !(linger < install && install < up && up < funnel) {
+	if !(linger < up && up < funnel) {
 		t.Fatalf("the public steps ran out of order:\n%s", env.calls(t))
 	}
 	step := strings.Index(out, loginStep)

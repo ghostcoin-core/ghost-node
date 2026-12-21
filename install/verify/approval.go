@@ -18,9 +18,12 @@ package main
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/install/internal/approval"
@@ -42,12 +45,37 @@ func readLimited(path string, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-func approveFiles(args []string) error {
-	if len(args) != 2 && len(args) != 3 {
-		return errors.New("usage: ghost-verify --approve <pinned-authority> <installer> [running-body]")
+// For an updated node, the caller gets the PEM key. For a first install
+// or manual recovery, require an independently authenticated build and
+// digest too and return the exact checked bytes. Never reopen the script.
+func checkFiles(args []string, out io.Writer, now time.Time) error {
+	var file, root, running, build, digest string
+	switch args[0] {
+	case "--approve":
+		if len(args) != 3 && len(args) != 4 {
+			return errors.New("usage: ghost-verify --approve <pinned-authority> <installer> [running-body]")
+		}
+		root, file = args[1], args[2]
+		if len(args) == 4 {
+			if args[3] == "" {
+				return errors.New("empty running body path")
+			}
+			running = args[3]
+		}
+	case "--verified-installer":
+		if len(args) != 5 {
+			return errors.New("usage: ghost-verify --verified-installer <authority-file> <expected-build> <expected-sha256> <installer>")
+		}
+		pin, err := readLimited(args[1], 256)
+		if err != nil {
+			return err
+		}
+		root = strings.TrimSuffix(string(pin), "\n")
+		build, digest, file = args[2], args[3], args[4]
+	default:
+		return errors.New("unknown installer check")
 	}
 	const maxInstaller = 1024 * 1024
-	file := args[1]
 	script, err := readLimited(file, maxInstaller)
 	if err != nil {
 		return err
@@ -56,21 +84,30 @@ func approveFiles(args []string) error {
 	if err != nil {
 		return err
 	}
-	offline, err := readLimited(file+".root.sig", ed25519.SignatureSize)
+	offline, err := readLimited(file+".root.sig", approval.SignatureSize)
 	if err != nil {
 		return err
 	}
 	var body []byte
-	if len(args) == 3 {
-		body, err = readLimited(args[2], maxInstaller)
+	if running != "" {
+		body, err = readLimited(running, maxInstaller)
 		if err != nil {
 			return err
 		}
 	}
-	key, err := approval.Check(args[0], script, online, offline, body, time.Now())
+	key, err := approval.Check(root, script, online, offline, body, now)
 	if err != nil {
 		return err
 	}
-	_, err = os.Stdout.Write(key)
+	if args[0] == "--verified-installer" {
+		sum := sha256.Sum256(script)
+		value, e := approval.Field(script, "release_build")
+		if e != nil || value != build || hex.EncodeToString(sum[:]) != digest {
+			return errors.New("installer differs from the expected build or digest")
+		}
+		_, err = out.Write(script)
+	} else {
+		_, err = out.Write(key)
+	}
 	return err
 }

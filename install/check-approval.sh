@@ -5,33 +5,30 @@ set -euo pipefail
 export LC_ALL=C
 dist=$1
 file="$dist/install.sh"
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+# The second argument is built from the protected source, outside dist.
+checker=${2:?missing reviewed candidate checker}
 refuse() { echo "update approval: $*" >&2; exit 1; }
-root=$(sed -n 's/^update_root=//p' install/install.sh)
-[[ "$root" =~ ^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$ ]] ||
-  refuse "provision the independent public key in the reviewed installer first"
-printf '%s' "$root" | base64 --decode >"$tmp/root.der"
-openssl pkey -pubin -inform DER -in "$tmp/root.der" -out "$tmp/root.pub"
-openssl pkey -pubin -in install/release-key.pub -outform DER -out "$tmp/release.der"
-if cmp -s "$tmp/root.der" "$tmp/release.der"; then refuse "approval and release keys must differ"; fi
-[[ $(wc -c <"$file.root.sig") -eq 64 ]] || refuse "the approval must be 64 bytes"
-openssl pkeyutl -verify -pubin -inkey "$tmp/root.pub" -rawin -in "$file" -sigfile "$file.root.sig" ||
-  refuse "the offline signature does not match these installer bytes"
-[[ "$(sed -n 's/^update_root=//p' "$file")" = "$root" ]] || refuse "authority changed"
-sed -n '/^-----BEGIN PUBLIC KEY-----$/,/^-----END PUBLIC KEY-----$/p' "$file" >"$tmp/online.pub"
-cmp "$tmp/online.pub" install/release-key.pub || refuse "unapproved release key"
-issued=$(sed -n 's/^update_issued=//p' "$file")
-now=$(date -u +%s)
-if [[ ! $issued =~ ^[1-9][0-9]{0,9}$ ]] || (( issued > now || now - issued >= 30*86400 )); then
-  refuse "approval is expired or not yet valid"
-fi
+for input in "$file" "$file.root.sig"; do
+  [[ -f "$input" && ! -L "$input" && $(wc -c <"$input") -le 1048576 ]] || refuse "bad approval input"
+done
+"$checker" "$file" || refuse "offline authorization failed"
+[[ "$SHA" =~ ^[a-f0-9]{40}$ && "$(sed -n 's/^release_commit=//p' "$file")" == "$SHA" ]] ||
+  refuse "wrong source commit"
 part='(0|[1-9][0-9]{0,2})'
-[[ "$GITHUB_REF_NAME" =~ ^v$part\.$part\.$part$ ]] || refuse "invalid release tag"
+[[ "$TAG" =~ ^v$part\.$part\.$part$ ]] || refuse "invalid release tag"
 build=$(( BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3] ))
 [[ "$build" -gt 0 && "$(sed -n 's/^release_build=//p' "$file")" == "$build" ]] || refuse "wrong build"
+check_asset() {
+  [[ -f "$dist/$1" && ! -L "$dist/$1" && -s "$dist/$1" ]] || refuse "invalid asset $1"
+}
+for ext in ps1 cmd; do
+  check_asset "install.$ext"
+  sum=$(sha256sum "$dist/install.$ext" | cut -d' ' -f1)
+  [[ "$(sed -n "s/^windows_$ext=//p" "$file")" == "$sum" ]] || refuse "unapproved install.$ext"
+done
 for arch in amd64 arm64; do
   exe="ghost-setup-windows-$arch.exe"
+  check_asset "$exe"
   sum=$(sha256sum "$dist/$exe" | cut -d' ' -f1)
   [[ "$(sed -n "s/^windows_setup_$arch=//p" "$file")" == "$sum" ]] ||
     refuse "unapproved $exe"
@@ -41,6 +38,7 @@ done
 for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
   archive="ghost-node-$platform.tar.gz"
   for name in "ghost-verify-$platform" "$archive"; do
+    check_asset "$name"
     label=$name
     if [[ $name != "$archive" ]]; then label=$platform; fi
     sum=$(sha256sum "$dist/$name" | cut -d' ' -f1)

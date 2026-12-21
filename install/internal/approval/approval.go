@@ -28,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cloudflare/circl/sign/slhdsa"
 )
 
 // The offline authority signs the exact installer, including its online
@@ -65,15 +67,42 @@ func number(script []byte, name string, maxLen int) (int64, error) {
 	return n, nil
 }
 
-// Check returns the approved PEM key after authenticating the complete installer.
-func Check(root string, script, releaseSig, rootSig, running []byte, now time.Time) ([]byte, error) {
-	raw, err := base64.StdEncoding.Strict().DecodeString(root)
-	if err != nil || base64.StdEncoding.EncodeToString(raw) != root {
+// The two offline signatures are mandatory, in this order. The entire
+// approval, including both public keys, is pinned outside the download.
+// SLH-DSA uses the pure FIPS 205 interface with a release-only context.
+const (
+	Context       = "ghost-node/installer-approval/v1"
+	SignatureSize = ed25519.SignatureSize + 7856 // SLH-DSA-SHAKE-128s
+)
+
+func canonical(s string, size int) ([]byte, error) {
+	b, err := base64.StdEncoding.Strict().DecodeString(s)
+	if err != nil || len(b) != size || base64.StdEncoding.EncodeToString(b) != s {
 		return nil, errors.New("invalid local update authority")
 	}
+	return b, nil
+}
+
+// Offline authenticates a candidate before the online signer is used.
+// This alone never authorizes installation. Clients must use Check.
+func Offline(root string, script, rootSig []byte, now time.Time) ([]byte, error) {
+	classical, hashBased, ok := strings.Cut(root, ".")
+	if !ok {
+		return nil, errors.New("missing hybrid update authority")
+	}
+	raw, err := canonical(classical, len(spkiPrefix)+ed25519.PublicKeySize)
+	if err != nil {
+		return nil, err
+	}
 	authority, err := ParseKey(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: raw}))
-	if err != nil || !ed25519.Verify(authority, script, rootSig) {
+	if err != nil || len(rootSig) != SignatureSize || !ed25519.Verify(authority, script, rootSig[:ed25519.SignatureSize]) {
 		return nil, errors.New("offline approval does not match this installer and local authority")
+	}
+	pq, err := canonical(hashBased, 32)
+	keyPQ := slhdsa.PublicKey{ID: slhdsa.SHAKE_128s}
+	if err != nil || keyPQ.UnmarshalBinary(pq) != nil ||
+		!slhdsa.Verify(&keyPQ, slhdsa.NewMessage(script), rootSig[ed25519.SignatureSize:], []byte(Context)) {
+		return nil, errors.New("offline approval lacks a valid SLH-DSA signature")
 	}
 	if pin, err := Field(script, "update_root"); err != nil || pin != root {
 		return nil, errors.New("installer changes the local update authority")
@@ -103,7 +132,18 @@ func Check(root string, script, releaseSig, rootSig, running []byte, now time.Ti
 	if bytes.Equal(key, authority) {
 		return nil, errors.New("release and approval keys must be distinct")
 	}
-	if !ed25519.Verify(key, script, releaseSig) {
+	return keyFile, nil
+}
+
+// Check returns the approved online PEM key only after every signature
+// verifies on the same bytes and the optional running body matches.
+func Check(root string, script, releaseSig, rootSig, running []byte, now time.Time) ([]byte, error) {
+	keyFile, err := Offline(root, script, rootSig, now)
+	if err != nil {
+		return nil, err
+	}
+	key, err := ParseKey(keyFile)
+	if err != nil || !ed25519.Verify(key, script, releaseSig) {
 		return nil, errors.New("installer does not match the release key")
 	}
 	if running != nil {
