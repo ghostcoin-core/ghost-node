@@ -380,7 +380,7 @@ func (h *History) canonicalHeader(hash common.Hash) (uint64, *types.Header, erro
 // without building pages. A restore server must refuse a full first tree
 // when it cannot budget for further trees. This is a local capacity check,
 // never an RPC or an authentication of any record.
-func (h *History) RestoreCount(kind Kind, anchor common.Hash) (uint64, error) {
+func RestoreCount(h *History, kind Kind, anchor common.Hash) (uint64, error) {
 	if !kind.stored() {
 		return 0, ErrUnknownKind
 	}

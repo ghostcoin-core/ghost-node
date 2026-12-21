@@ -15,7 +15,7 @@ import (
 
 type restoreCounts map[ghosttree.Kind]uint64
 
-func (c restoreCounts) RestoreCount(k ghosttree.Kind, _ common.Hash) (uint64, error) {
+func (c restoreCounts) count(k ghosttree.Kind) (uint64, error) {
 	return c[k], nil
 }
 
@@ -40,14 +40,14 @@ func TestRestoreAdmissionBounds(t *testing.T) {
 	const mib = 65
 	n, _ := recordBudget(mib)
 	c := restoreCounts{ghosttree.Coin: n - 3, ghosttree.Data: 1, ghosttree.CoinMarkers: 1, ghosttree.DataMarkers: 1}
-	if _, err := admitSnapshot(c, common.Hash{}, mib); err != nil {
+	if _, err := admitCounts(mib, c.count); err != nil {
 		t.Fatalf("refused exact budget: %v", err)
 	}
 	for kind := range c {
 		for _, value := range []uint64{c[kind] + 1, 1 << ghosttree.Release.Depth, math.MaxUint64} {
 			save := c[kind]
 			c[kind] = value
-			if _, err := admitSnapshot(c, common.Hash{}, mib); !errors.Is(err, ErrRestoreCapacity) {
+			if _, err := admitCounts(mib, c.count); !errors.Is(err, ErrRestoreCapacity) {
 				t.Fatalf("accepted %v count %d: %v", kind, value, err)
 			}
 			c[kind] = save
@@ -149,7 +149,7 @@ func BenchmarkRestoreAdmission(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if _, err := admitSnapshot(c, common.Hash{}, 1024); !errors.Is(err, ErrRestoreCapacity) {
+				if _, err := admitCounts(1024, c.count); !errors.Is(err, ErrRestoreCapacity) {
 					b.Fatalf("oversize snapshot was not refused: %v", err)
 				}
 			}
