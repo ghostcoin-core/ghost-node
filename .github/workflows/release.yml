@@ -1,11 +1,10 @@
 name: Release
 
-# Builds the node for linux, darwin and windows on amd64 and arm64 when a
-# release tag vMAJOR.MINOR.PATCH is pushed, signs each archive with the release
-# key, and publishes a GitHub release of that tag marked latest.
-# install/install.sh downloads from releases/latest/download, so the newest
-# release is the stable pointer, and every installed node's daily update
-# installs it. A merge to main publishes nothing.
+# Builds Linux and macOS node archives on amd64 and arm64. The Windows
+# setup files still refuse installation until the node supports that target.
+# A tag prepares the complete candidate. Publication requires approval of the
+# exact installer bytes under the independently pinned offline authority and
+# a separate online signature. A merge to main publishes nothing.
 #
 # Signing runs only in the `release` environment, which holds the key, takes
 # only runs for v* tags, and waits for a required reviewer to approve each run
@@ -13,12 +12,9 @@ name: Release
 # the tag's commit is on main and that the tag's build number is higher than
 # the latest release's. How a release is cut is in docs/emergency-release.md.
 #
-# Each archive is ghost-node-<os>-<arch>.tar.gz and holds the geth executable
-# (geth.exe on windows) and next to it ghost-dash (ghost-dash.exe), the Ghost
-# Node Dashboard that install/install.sh installs and runs with the node. Its
-# signature, <archive>.sig, is the raw 64-byte ed25519 signature of the
-# archive's bytes, which install/install.sh checks against
-# install/release-key.pub, so the one signature covers both programs.
+# Each node archive holds geth and ghost-dash. The offline-approved installer
+# pins the platform archives and checkers by SHA-256. Each archive also
+# carries a raw 64-byte Ed25519 signature from the approved release key.
 #
 # ghost-dash is built from the ghost-node-dashboard repository of the same
 # GitHub owner (DASHBOARD_OWNER below), checked out at the full commit SHA
@@ -60,6 +56,9 @@ on:
       - .github/workflows/release.yml
       - build/dashboard-commit
       - install/pin-verifier-hashes.sh
+      - install/check-approval.sh
+      - install/check-approval.sh
+      - install/verify/**
   workflow_dispatch:
 
 permissions:
@@ -282,9 +281,93 @@ jobs:
           path: dist/ghost-verify-${{ matrix.os }}-${{ matrix.arch }}
           if-no-files-found: error
 
+  prepare:
+    name: prepare offline approval
+    needs: [build, setup, verifier]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      candidate: ${{ steps.candidate.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            install/release-key.pub
+            install/install.sh
+            install/pin-verifier-hashes.sh
+            install/install.ps1
+            install/install.cmd
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: setup-windows-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: verify-*
+          merge-multiple: true
+          path: dist
+      - name: Pin the setup hashes in the Windows scripts
+        run: |
+          set -euo pipefail
+          zero=0000000000000000000000000000000000000000000000000000000000000000
+          cp install/install.sh install/install.ps1 install/install.cmd dist/
+          for arch in amd64 arm64; do
+            exe="dist/ghost-setup-windows-$arch.exe"
+            test -s "$exe"
+            hash="$(sha256sum "$exe" | cut -d' ' -f1)"
+            [[ $hash =~ ^[0-9a-f]{64}$ ]] && [ "$hash" != "$zero" ]
+            # Exactly one placeholder line per arch in each script, replaced in place.
+            test "$(grep -cE "^[[:space:]]+$arch = '$zero'\$" dist/install.ps1)" -eq 1
+            sed -i -E "s/^([[:space:]]+$arch = ')$zero'\$/\1$hash'/" dist/install.ps1
+            test "$(grep -cE "^[[:space:]]+$arch = '$hash'\$" dist/install.ps1)" -eq 1
+            test "$(grep -cE "^set \"SETUP_SHA256_$arch=$zero\"\$" dist/install.cmd)" -eq 1
+            sed -i -E "s/^(set \"SETUP_SHA256_$arch=)$zero\"\$/\1$hash\"/" dist/install.cmd
+            test "$(grep -cE "^set \"SETUP_SHA256_$arch=$hash\"\$" dist/install.cmd)" -eq 1
+          done
+          # Only the placeholder constants themselves still hold zeros.
+          test "$(grep -c "$zero" dist/install.ps1)" -eq 1
+          test "$(grep -c "$zero" dist/install.cmd)" -eq 1
+          diff install/install.ps1 dist/install.ps1 || true
+          diff install/install.cmd dist/install.cmd || true
+      # install.sh refuses to run a ghost-verify whose hash it does not pin,
+      # and the repository's copy pins only placeholders. The script fails,
+      # and with it the release, unless every placeholder is replaced.
+      - name: Pin the ghost-verify hashes in install.sh
+        run: |
+          set -euo pipefail
+          sh install/pin-verifier-hashes.sh dist/install.sh dist
+          diff install/install.sh dist/install.sh || true
+      - name: Set the start of the approval period
+        run: |
+          set -euo pipefail
+          if grep -qx 'update_root=UNCONFIGURED' dist/install.sh; then
+            echo "::error::Provision the separate offline public key in the reviewed installer before tagging."
+            exit 1
+          fi
+          test "$(grep -cx 'update_issued=0' dist/install.sh)" = 1
+          sed -i "s/^update_issued=0$/update_issued=$(date -u +%s)/" dist/install.sh
+          sha256sum dist/install.sh
+      - name: Preserve the exact release candidate for independent approval
+        id: candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-candidate-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
   publish:
     name: sign and publish
-    needs: [build, setup, verifier]
+    needs: prepare
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -350,67 +433,26 @@ jobs:
           fi
           echo "Releasing $TAG, build $build, from $SHA on main; the highest release so far is $latest (build $latest_build)."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.key.outputs.present == 'true'
         with:
           persist-credentials: false
           sparse-checkout: |
             install/release-key.pub
             install/install.sh
-            install/pin-verifier-hashes.sh
-            install/install.ps1
-            install/install.cmd
+            install/check-approval.sh
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: steps.key.outputs.present == 'true'
         with:
-          pattern: archive-*
+          artifact-ids: ${{ needs.prepare.outputs.candidate }}
           merge-multiple: true
           path: dist
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: steps.key.outputs.present == 'true'
-        with:
-          pattern: setup-windows-*
-          merge-multiple: true
-          path: dist
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: steps.key.outputs.present == 'true'
-        with:
-          pattern: verify-*
-          merge-multiple: true
-          path: dist
-      - name: Pin the setup hashes in the Windows scripts
-        if: steps.key.outputs.present == 'true'
+      - name: Require independent approval of the installer and the files it pins
+        env:
+          APPROVAL: ${{ secrets.GHOST_UPDATE_APPROVAL_B64 }}
         run: |
           set -euo pipefail
-          zero=0000000000000000000000000000000000000000000000000000000000000000
-          cp install/install.sh install/install.ps1 install/install.cmd dist/
-          for arch in amd64 arm64; do
-            exe="dist/ghost-setup-windows-$arch.exe"
-            test -s "$exe"
-            hash="$(sha256sum "$exe" | cut -d' ' -f1)"
-            [[ $hash =~ ^[0-9a-f]{64}$ ]] && [ "$hash" != "$zero" ]
-            # Exactly one placeholder line per arch in each script, replaced in place.
-            test "$(grep -cE "^[[:space:]]+$arch = '$zero'\$" dist/install.ps1)" -eq 1
-            sed -i -E "s/^([[:space:]]+$arch = ')$zero'\$/\1$hash'/" dist/install.ps1
-            test "$(grep -cE "^[[:space:]]+$arch = '$hash'\$" dist/install.ps1)" -eq 1
-            test "$(grep -cE "^set \"SETUP_SHA256_$arch=$zero\"\$" dist/install.cmd)" -eq 1
-            sed -i -E "s/^(set \"SETUP_SHA256_$arch=)$zero\"\$/\1$hash\"/" dist/install.cmd
-            test "$(grep -cE "^set \"SETUP_SHA256_$arch=$hash\"\$" dist/install.cmd)" -eq 1
-          done
-          # Only the placeholder constants themselves still hold zeros.
-          test "$(grep -c "$zero" dist/install.ps1)" -eq 1
-          test "$(grep -c "$zero" dist/install.cmd)" -eq 1
-          diff install/install.ps1 dist/install.ps1 || true
-          diff install/install.cmd dist/install.cmd || true
-      # install.sh refuses to run a ghost-verify whose hash it does not pin,
-      # and the repository's copy pins only placeholders. The script fails,
-      # and with it the release, unless every placeholder is replaced.
-      - name: Pin the ghost-verify hashes in install.sh
-        if: steps.key.outputs.present == 'true'
-        run: |
-          set -euo pipefail
-          sh install/pin-verifier-hashes.sh dist/install.sh dist
-          diff install/install.sh dist/install.sh || true
+          test -n "$APPROVAL" || { echo "::error::Missing detached approval from the offline signer"; exit 1; }
+          printf '%s' "$APPROVAL" | base64 --decode > dist/install.sh.root.sig
+          bash install/check-approval.sh dist
       - name: Sign
         if: steps.key.outputs.present == 'true'
         env:
@@ -467,7 +509,7 @@ jobs:
             dist/ghost-verify-linux-arm64 dist/ghost-verify-linux-arm64.sig \
             dist/ghost-verify-darwin-amd64 dist/ghost-verify-darwin-amd64.sig \
             dist/ghost-verify-darwin-arm64 dist/ghost-verify-darwin-arm64.sig \
-            dist/install.sh dist/install.sh.sig dist/install.ps1 dist/install.ps1.sig \
+            dist/install.sh dist/install.sh.sig dist/install.sh.root.sig dist/install.ps1 dist/install.ps1.sig \
             dist/install.cmd dist/install.cmd.sig dist/SHA256SUMS \
             --verify-tag --title "Ghost node $tag" --latest \
-            --notes "Ghost node built from $SHA. Install with install.sh, or on Windows install.ps1 or install.cmd; each file's .sig is its ed25519 signature by the release key."
+            --notes "Ghost node built from $SHA. Verify install.sh with its offline .root.sig and online .sig before running it. Windows node installation remains disabled."

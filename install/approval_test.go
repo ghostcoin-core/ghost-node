@@ -1,0 +1,300 @@
+// Copyright 2026 The Ghost Authors
+// This file is part of the go-ethereum library.
+//
+// The go-ethereum library is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Lesser General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// The go-ethereum library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public License
+// along with the go-ethereum library. If not, see <http://www.gnu.org/licenses/>.
+
+//go:build linux
+
+package install
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Exercise both the installed updater's handoff and the new installer's
+// archive authorization with a local TLS fixture. Replace only the call to
+// main with the two authorization steps in each signed fixture.
+// No service is started.
+func TestOfflineUpdateHandoff(t *testing.T) {
+	root, old, next := newSigner(t), newSigner(t), newSigner(t)
+	verifier := builtVerifier(t)
+	archive := []byte("approved archive")
+	server := serveRelease(t, "linux", archive, next.sign(archive), verifier)
+	env := newInstallEnv(t, envOptions{systemctl: stubSystemctl})
+	const prelude = `
+set -eu
+mode=update
+base="$HOME/.ghost-node"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+platform
+get_verifier
+`
+	const child = `
+approve_running
+asset="ghost-node-$os-$arch.tar.gz"
+fetch "$release_url/$asset" "$work/$asset"
+fetch "$release_url/$asset.sig" "$work/$asset.sig"
+verify "$work/$asset"
+check_archive "$work/$asset" "$asset"
+printf 'approved archive with new key\n'
+`
+	script := func(key, authority *signer, build string, age time.Duration, steps string) string {
+		path := writeScript(t, key, sha256Hex(verifier))
+		pinRelease(t, path, server.downloadURL(firstTag))
+		setBuild(t, path, build)
+		pinArchive(t, path, "linux", archive)
+		approveScript(t, path, authority, time.Now().Add(-age))
+		editScript(t, path, func(s string) string {
+			const trailer = "main \"$@\" </dev/null\n"
+			if !strings.HasSuffix(s, trailer) {
+				t.Fatal("installer trailer changed")
+			}
+			return strings.TrimSuffix(s, trailer) + prelude + steps
+		})
+		return path
+	}
+	parent := script(old, root, "10", 40*24*time.Hour, "run_newest\n")
+	// A legacy timer, even when invoking a genuine newly signed child,
+	// cannot enroll the offline root on the operator's behalf.
+	base := filepath.Join(env.home, ".ghost-node")
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store := func(file, value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(base, file), []byte(value+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store("release-build", "10")
+	migration := script(next, root, "11", time.Minute, child)
+	serveInstaller(t, server, next, migration)
+	signApproval(t, server, root)
+	for _, current := range []string{parent, migration} {
+		out, err := env.run(t, current, server, true, "GHOST_RELEASE_URL=")
+		if err == nil || !strings.Contains(out, "no independently enrolled") {
+			t.Fatalf("unexpected automatic enrollment: %v %s", err, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(base, "update-approval")); !os.IsNotExist(err) {
+		t.Fatal("an automatic update enrolled an authority")
+	}
+	rootPin := strings.Split(root.pem(t), "\n")[1]
+	t.Run("manual enrollment and interrupted mirror", func(t *testing.T) {
+		t.Cleanup(func() {
+			store("release-build", "10")
+			if err := os.Remove(filepath.Join(base, "update-approval")); err != nil {
+				t.Fatal(err)
+			}
+		})
+		manual := func(build string) string {
+			file := script(next, root, build, time.Minute, "mode=install\n"+child+"record_build\n")
+			serveInstaller(t, server, next, file)
+			signApproval(t, server, root)
+			return file
+		}
+		out, err := env.run(t, manual("10"), server, true, "GHOST_RELEASE_URL=")
+		if err == nil || !strings.Contains(out, "differs from the recorded release") {
+			t.Fatalf("legacy enrollment reused a build: %v %s", err, out)
+		}
+		file := manual("11")
+		expected := "11 " + sha256Hex([]byte(readFile(t, file))) + " " + rootPin + "\n"
+		for attempt := 0; attempt < 2; attempt++ {
+			if attempt == 1 {
+				// Simulate interruption after committing the approval,
+				// before writing the compatibility mirror.
+				if err := os.Remove(filepath.Join(base, "release-build")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := env.run(t, file, server, true, "GHOST_RELEASE_URL=")
+			if err != nil || readFile(t, filepath.Join(base, "update-approval")) != expected ||
+				readFile(t, filepath.Join(base, "release-build")) != "11\n" {
+				t.Fatalf("manual approval: %v %s", err, out)
+			}
+		}
+	})
+	serveInstaller(t, server, next, migration)
+	signApproval(t, server, root)
+	parentHash := sha256Hex([]byte(readFile(t, parent)))
+	record := func(build, digest, pin string) {
+		t.Helper()
+		store("update-approval", build+" "+digest+" "+pin)
+	}
+	record("10", parentHash, rootPin)
+	t.Run("stale updater cannot compare recorded build", func(t *testing.T) {
+		// The approved build advanced while the compatibility mirror
+		// and the running updater still name the previous release.
+		record("11", sha256Hex([]byte("another signed build 11")), rootPin)
+		t.Cleanup(func() { record("10", parentHash, rootPin) })
+		for _, current := range []string{parent, migration} {
+			out, err := env.run(t, current, server, true, "GHOST_RELEASE_URL=")
+			if err == nil || !strings.Contains(out, "running installer differs") {
+				t.Fatalf("stale installation: %v %s", err, out)
+			}
+		}
+	})
+	t.Run("finish matching retry after interrupted activation", func(t *testing.T) {
+		record("11", sha256Hex([]byte(readFile(t, migration))), rootPin)
+		t.Cleanup(func() { record("10", parentHash, rootPin) })
+		out, err := env.run(t, parent, server, true, "GHOST_RELEASE_URL=")
+		if err != nil || !strings.Contains(out, "approved archive with new key") {
+			t.Fatalf("retry after interruption: %v %s", err, out)
+		}
+	})
+	t.Run("concurrent activation stops before install", func(t *testing.T) {
+		lock, err := os.OpenFile(filepath.Join(env.home, ".ghost-node-activation.lock"), os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			t.Fatal(err)
+		}
+		out, err := env.run(t, migration, server, true, "GHOST_RELEASE_URL=")
+		if err == nil || !strings.Contains(out, "installation lock") || strings.Contains(out, "approved archive") {
+			t.Fatalf("concurrent activation: %v %s", err, out)
+		}
+	})
+	// A long-offline installation can still check a newer approval.
+	for _, tc := range []struct {
+		name              string
+		authority, signer *signer
+		build             string
+		age               time.Duration
+		want              string
+	}{
+		{"approved rotation", root, next, "11", time.Minute, ""},
+		{"online key alone", old, old, "11", time.Minute, "offline approval"},
+		{"replaced key", root, old, "11", time.Minute, "does not match the release key"},
+		{"expired approval", root, next, "11", 31 * 24 * time.Hour, "expired"},
+		{"old approved build", root, next, "9", time.Minute, "older than"},
+		{"same build changed", root, next, "10", time.Minute, "differs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := script(next, root, tc.build, tc.age, child)
+			serveInstaller(t, server, tc.signer, path)
+			signApproval(t, server, tc.authority)
+			out, err := env.run(t, parent, server, true, "GHOST_RELEASE_URL=")
+			installed := strings.Contains(out, "approved archive with new key")
+			if tc.want == "" {
+				if err != nil || !installed {
+					t.Fatalf("handoff: %v %s", err, out)
+				}
+			} else if err == nil || installed || !strings.Contains(out, tc.want) {
+				t.Fatalf("unexpected handoff: %v %s", err, out)
+			}
+		})
+	}
+	// The preinstalled root remains authoritative even on a manual
+	// reinstall. A fresh script must match both the anchor and its body.
+	path := script(next, root, "12", time.Minute, child)
+	serveInstaller(t, server, next, path)
+	signApproval(t, server, root)
+	for _, tc := range []struct{ file, value, want string }{
+		{"update-approval", "10 " + parentHash + " different", "installed update authority changed"},
+		{"release-build", "invalid", "recorded release build is invalid"},
+	} {
+		store(tc.file, tc.value)
+		out, err := env.run(t, path, server, true)
+		if err == nil || !strings.Contains(out, tc.want) || strings.Contains(out, "approved archive with new key") {
+			t.Fatalf("%s should stop installation: %s", tc.file, out)
+		}
+		record("10", parentHash, rootPin)
+	}
+}
+
+// Check that the lock survives the first checker and lasts until
+// the shell closes the descriptor behind its standard input.
+func TestOfflineLockLifetime(t *testing.T) {
+	root := t.TempDir()
+	checker := filepath.Join(root, "ghost-verify")
+	if err := os.WriteFile(checker, builtVerifier(t), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const script = `
+set -eu
+exec 9>>lockfile
+./ghost-verify --lock <&9
+if ./ghost-verify --lock >>log 2>&1 0>>lockfile; then exit 1; fi
+exec 9>&-
+./ghost-verify --lock 0>>lockfile
+`
+	cmd := exec.Command("sh", "-c", script)
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("lock lifetime: %v %s", err, out)
+	}
+}
+
+// Use the actual tag pinning and publication checks. No release credentials
+// are needed, and the fixture never executes a candidate file.
+func TestOfflinePublication(t *testing.T) {
+	if _, err := exec.LookPath("openssl"); err != nil {
+		t.Skip("openssl unavailable")
+	}
+	authority, signer := newSigner(t), newSigner(t)
+	root := t.TempDir()
+	install := filepath.Join(root, "install")
+	if err := os.Mkdir(install, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, data []byte) {
+		if err := os.WriteFile(name, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := writeScript(t, signer, "")
+	approveScript(t, path, authority, time.Now().Add(-time.Minute))
+	source := readFile(t, path)
+	write(filepath.Join(install, "install.sh"), []byte(source))
+	write(filepath.Join(install, "release-key.pub"), []byte(signer.pem(t)))
+	gate, err := filepath.Abs("check-approval.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dist, _ := distDir(t, map[string]func(string) string{"install.sh": func(string) string { return source }})
+	installer := filepath.Join(dist, "install.sh")
+	if out, err := runPinEnv(t, installer, dist, actionsEnv); err != nil {
+		t.Fatalf("prepare: %s (%v)", out, err)
+	}
+	script := []byte(readFile(t, installer))
+	run := func(ok bool) {
+		t.Helper()
+		cmd := exec.Command("bash", gate, dist)
+		cmd.Dir = root
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, actionsEnv...)
+		out, err := cmd.CombinedOutput()
+		if ok != (err == nil) {
+			t.Fatalf("publish allowed=%v: %v %s", ok, err, out)
+		}
+	}
+	run(false)
+	write(installer+".root.sig", signer.sign(script))
+	run(false)
+	write(installer+".root.sig", authority.sign(script))
+	run(true)
+	write(installer, append(script, '\n'))
+	run(false)
+	write(installer, script)
+	write(filepath.Join(dist, "ghost-node-linux-amd64.tar.gz"), []byte("another release"))
+	run(false)
+}
