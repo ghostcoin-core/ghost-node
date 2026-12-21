@@ -25,11 +25,27 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethdb/memorydb"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/ethereum/go-ethereum/triedb"
 )
+
+// VerifyProof resolves nodes by their content hash. Check each lookup
+// explicitly, so the only trusted inputs here are the header and position.
+type byDigest struct{ *memorydb.Database }
+
+func (p byDigest) Get(key []byte) ([]byte, error) {
+	raw, err := p.Database.Get(key)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(crypto.Keccak256(raw), key) {
+		return nil, fmt.Errorf("proof node differs from its requested hash")
+	}
+	return raw, nil
+}
 
 // included rebuilds a single synthetic block's trie. Only its proof nodes
 // and the supplied header root are made available to VerifyProof.
@@ -55,7 +71,7 @@ func included(root common.Hash, list types.DerivableList, position int) ([]byte,
 	if data.Hash() != root {
 		return nil, fmt.Errorf("block items do not reproduce the header root")
 	}
-	proof := memorydb.New()
+	proof := byDigest{memorydb.New()}
 	defer proof.Close()
 	key := rlp.AppendUint64(nil, uint64(position))
 	if err := data.Prove(key, proof); err != nil {

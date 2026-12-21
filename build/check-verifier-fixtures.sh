@@ -80,7 +80,7 @@ case "${1:-}" in
         cargo run "${cargo_args[@]}" --target-dir "$target" --features unsettled-points-test \
             --example datalifecyclefixture -- "$work/request.bin" "$work/lifecycle" "$work/release"
         cmp "$work/saved" "$work/lifecycle"
-        GHOST_ALTERNATIVE_RELEASE="$work/release" go_cases ghostproofs ./core/txpool/ghostpool TestRealProofDataAlternatives
+        GHOST_ALTERNATIVE_RELEASE="$work/release" go_cases ghostproofs ./core/txpool/ghostpool TestRealProofDataAlternatives TestRealProofDataInclusion
         ;;
     *)
         echo "usage: $0 roots|statements|holding" >&2
