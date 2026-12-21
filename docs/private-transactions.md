@@ -325,6 +325,22 @@ the policy address, out and the instruction (32 bytes each),
 `ghost/slot-recommitted/v1` with the amount and `ghost/slot-closed/v1` with
 the forfeited value.
 
+### Recommit execution budget
+
+The current network charges 31,000 gas for the escrow native. It also
+appends a coin and can emit three logs with five topics and 532 bytes of
+data on closure. The ordinary commit execution allowance is 200,000 gas.
+For comparison, reserving both allowances and 7,256 gas for those logs
+would cost 238,256 per call. No block height activates that estimate.
+
+`TestEscrowAppendWork` exercises 150 independent closing transitions at
+the ordinary append allowance. It checks state access counts, log sizes,
+the resulting state root and the slots after reopening the trie. It omits
+transaction execution, proof verification, networking and disk latency.
+`TestGuardCancelBudget` checks that the compiled policy forwards enough
+gas for the estimate within the existing action budget. Changing the actual
+charge requires a coordinated consensus upgrade and replay checks.
+
 ## Private bundle
 
 A private bundle carries one root proof in place of the proofs of up to

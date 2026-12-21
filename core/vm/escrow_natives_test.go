@@ -416,9 +416,10 @@ func TestEscrowNativesFailureIsRevert(t *testing.T) {
 		{"no function", []byte{1, 2, 3, 4}, EscrowActionMarkerGas},
 		{"short", []byte{1}, EscrowActionMarkerGas},
 	} {
-		ret, left, err := env.evm(escrowBlock, nil).EVM.Call(AccountRef(policySender), ghost.EscrowNativeAddress, c.input, 100_000, new(uint256.Int))
-		if !errors.Is(err, ErrExecutionReverted) || len(ret) != 0 || left != 100_000-c.gas {
-			t.Errorf("%s from an account: error %v, %d bytes, gas left %d, want %d", c.name, err, len(ret), left, 100_000-c.gas)
+		budget := c.gas + 100_000
+		ret, left, err := env.evm(escrowBlock, nil).EVM.Call(AccountRef(policySender), ghost.EscrowNativeAddress, c.input, budget, new(uint256.Int))
+		if !errors.Is(err, ErrExecutionReverted) || len(ret) != 0 || left != budget-c.gas {
+			t.Errorf("%s from an account: error %v, %d bytes, gas left %d, want %d", c.name, err, len(ret), left, budget-c.gas)
 		}
 		// Less gas than the flat gas: out of gas, all used.
 		if _, left, err := env.evm(escrowBlock, nil).EVM.Call(AccountRef(policySender), ghost.EscrowNativeAddress, c.input, c.gas-1, new(uint256.Int)); !errors.Is(err, ErrOutOfGas) || left != 0 {
