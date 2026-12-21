@@ -2,7 +2,7 @@
 #
 # Installs a Ghost node for the current user and starts it mining.
 # Before running an installer, authenticate the file with the independent
-# offline key and a trusted checker as described in docs/emergency-release.md.
+# offline keys and a trusted checker as described in docs/emergency-release.md.
 #
 # The script downloads the release archive for this computer and its
 # signature, and verifies the signature against the release key pinned below
@@ -67,9 +67,8 @@
 # GHOST_MINE_TO mines straight to a wallet address of your own, such as the
 # Ghost pop-up wallet's, instead of a newly generated mining key:
 #
-#	curl -fsSL https://get.specter.cash | GHOST_MINE_TO=0x... sh
-#
-# (on Windows, in PowerShell: $env:GHOST_MINE_TO='0x...'; irm https://get.specter.cash/win | iex)
+#	GHOST_MINE_TO=0x... sh ./checked.sh
+# (Windows once supported: $env:GHOST_MINE_TO='0x...'; ./checked.ps1)
 #
 # It must be 0x followed by exactly 40 hex characters; anything else is
 # refused with nothing installed. The config's Etherbase is then that address,
@@ -81,9 +80,8 @@
 # rounded down and at least 1, so the computer stays cool and quiet.
 # GHOST_MINE_THREADS chooses the number of cores instead:
 #
-#	curl -fsSL https://get.specter.cash | GHOST_MINE_THREADS=2 sh
-#
-# (on Windows, in PowerShell: $env:GHOST_MINE_THREADS='2'; irm https://get.specter.cash/win | iex)
+#	GHOST_MINE_THREADS=2 sh ./checked.sh
+# (Windows once supported: $env:GHOST_MINE_THREADS='2'; ./checked.ps1)
 #
 # It must be a whole number from 1 to 9999; anything else is refused with
 # nothing installed. The number is kept in ~/.ghost-node/miner-threads, and a
@@ -95,7 +93,7 @@
 # GHOST_P2P_PORT chooses another, for a computer where something else holds
 # 30303:
 #
-#	curl -fsSL https://get.specter.cash | GHOST_P2P_PORT=30304 sh
+#	GHOST_P2P_PORT=30304 sh ./checked.sh
 #
 # It must be a whole number from 1 to 65535; anything else is refused with
 # nothing installed. The number is kept in ~/.ghost-node/p2p-port, and a re-run
@@ -135,14 +133,12 @@
 # With --public, on Linux only, the installer also publishes the node as a
 # public node for the Ghost Wallet, with an HTTPS address of its own:
 #
-#	curl -fsSL https://get.specter.cash | sh -s -- --public
+#	sh ./checked.sh --public
 #
 # The plain install runs first and completes on its own; then the public steps
 # run. They make sure lingering is on (loginctl enable-linger, through sudo
 # when the plain call is not allowed), so the node's user service runs at boot
-# and after logout; install Tailscale with its official install script when
-# it is missing (GHOST_TAILSCALE_INSTALL_URL, over https only, sets where that
-# script is downloaded from, for the tests); and run sudo tailscale up when
+# and after logout. Tailscale must already be installed. Run sudo tailscale up when
 # this computer is not logged in to Tailscale. That prints a link the
 # volunteer opens in a browser to sign in to their own free Tailscale account
 # and allow Funnel: the one step the installer cannot do for them, and it
@@ -214,13 +210,19 @@ placeholder_hash=000000000000000000000000000000000000000000000000000000000000000
 # lower number than the one installed, so an older signed release put back as
 # the latest is never installed as a downgrade.
 release_build=0
-# The reviewed offline public key is a base64 DER SubjectPublicKeyInfo.
+# The offline pin pairs Ed25519 and SLH-DSA-SHAKE-128s public keys.
 # Published builds require a separate signature over this entire script.
 # Preparation sets the issue time. An approval lasts exactly 30 days.
 update_root=UNCONFIGURED
 update_issued=0
 # Signed data for Windows setup. Windows node archives stay unpublished
 # until the release verifier is available on both Windows architectures.
+# shellcheck disable=SC2034
+release_commit=UNCONFIGURED
+# shellcheck disable=SC2034
+windows_ps1=UNCONFIGURED
+# shellcheck disable=SC2034
+windows_cmd=UNCONFIGURED
 # shellcheck disable=SC2034
 windows_setup_amd64=UNCONFIGURED
 # shellcheck disable=SC2034
@@ -240,8 +242,7 @@ update_label=com.ghostcoin.node.update
 dash_service=ghost-dashboard
 dash_label=com.ghostcoin.dashboard
 dash_default_port=8580
-tailscale_install_url=${GHOST_TAILSCALE_INSTALL_URL:-https://tailscale.com/install.sh}
-public_line='curl -fsSL https://get.specter.cash | sh -s -- --public'
+public_line='sh ./checked.sh --public'
 
 say() {
 	printf 'ghost-node: %s\n' "$*"
@@ -1486,7 +1487,7 @@ update() {
 # public_fail stops a public step that failed, the step named $1 and why in
 # $2. The node stays installed and running.
 public_fail() {
-	die "making the node public failed at the step '$1': $2. The node itself stays installed and running. Once that is fixed, run the line again, which is safe: $public_line"
+	die "making the node public failed at the step '$1': $2. The node itself stays installed and running. Once that is fixed, rerun the verified installer with $public_line"
 }
 
 # as_root runs its arguments as root: as they are for root, else with sudo.
@@ -1522,25 +1523,10 @@ public_linger() {
 		public_fail "keep running" "'sudo loginctl enable-linger $l_user' did not turn lingering on, so the node and its public address would stop at logout and not come back after a reboot"
 }
 
-# install_tailscale installs Tailscale with its official install script,
-# unless tailscale is on the PATH.
-install_tailscale() {
-	command -v tailscale >/dev/null 2>&1 && return 0
-	case "$tailscale_install_url" in
-	https://*) ;;
-	*) public_fail "install Tailscale" "GHOST_TAILSCALE_INSTALL_URL must be an https URL, not $tailscale_install_url" ;;
-	esac
-	say "installing Tailscale with its official install script, $tailscale_install_url"
-	set -- -fsSL --proto =https --proto-redir =https --tlsv1.2 --max-redirs 8 \
-		--connect-timeout 30 --retry 3 --output "$work/tailscale-install.sh"
-	if [ -n "${GHOST_TAILSCALE_INSTALL_URL:-}" ] && [ -n "$ca_file" ]; then
-		set -- "$@" --cacert "$ca_file"
-	fi
-	curl "$@" "$tailscale_install_url" 2>"$work/curl.log" </dev/null ||
-		public_fail "install Tailscale" "could not download $tailscale_install_url: $(tail -n 2 "$work/curl.log" | tr '\n' ' ')"
-	sh "$work/tailscale-install.sh" </dev/null || public_fail "install Tailscale" "its install script failed"
+# An approved installer must not execute a second, unsigned download.
+require_tailscale() {
 	command -v tailscale >/dev/null 2>&1 ||
-		public_fail "install Tailscale" "its install script ran, but there is still no tailscale on the PATH"
+		public_fail "find Tailscale" "install Tailscale from a trusted package source first"
 }
 
 # tailscale_self sets ts_state to this computer's Tailscale BackendState and
@@ -1637,8 +1623,8 @@ public_config() {
 # go_public publishes the installed node at https://<its Tailscale name>/ghost-rpc.
 go_public() {
 	say "making the node a public node for the Ghost Wallet"
+	require_tailscale
 	public_linger
-	install_tailscale
 	public_login
 	public_config
 	if [ "$config_changed" = 1 ]; then
@@ -1738,7 +1724,7 @@ main() {
 	update_hint=
 	restarted=0
 	if [ "$mode" = update ] && { [ ! -x "$geth" ] || [ ! -f "$config" ]; }; then
-		die "there is no Ghost node installed in $base to update; install one with: curl -fsSL https://get.specter.cash | sh"
+		die "there is no Ghost node installed in $base to update; follow the verified installation instructions in docs/emergency-release.md"
 	fi
 	check_port
 	check_dash_port
@@ -1832,7 +1818,7 @@ activate_release() {
 		say "the node is installed in $base, running, syncing and mining"
 	fi
 	say "mining to: $address"
-	say "mining on $(threads_summary); to change that, run the install line again with GHOST_MINE_THREADS set to the number of cores, such as: curl -fsSL https://get.specter.cash | GHOST_MINE_THREADS=2 sh"
+	say "mining on $(threads_summary); to change that, run the install line again with GHOST_MINE_THREADS set to the number of cores, such as: GHOST_MINE_THREADS=2 sh ./checked.sh"
 	say "check its status with: $status_hint"
 	say "follow its log with: $log_hint"
 	say "ask it for the chain head with: $geth attach --exec eth.blockNumber $data/geth.ipc"

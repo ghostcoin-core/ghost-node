@@ -28,8 +28,8 @@ come.
 
 ## Running a node
 
-The goal is that anyone can run a Ghost node by pasting one line into a
-terminal, without knowing anything about it. The node is built for that:
+Start with an independently verified installer. The node has two
+properties that simplify installation.
 
 - each release is one self-contained executable per platform, built
   reproducibly (on Linux it is statically linked);
@@ -50,15 +50,15 @@ For development, use developer mode (`geth --dev`), or run the two-node
 private internal test network with one command, `scripts/internal-net.sh`
 (see [docs/internal-network.md](docs/internal-network.md)).
 
-### The one line
+### Verify before running
 
-On Linux or macOS (amd64 or arm64), paste this into a terminal:
+On Linux or macOS (amd64 or arm64), follow the
+[first installation and migration instructions](docs/emergency-release.md#first-installation-and-migration)
+to authenticate the checker, approval keys, build number and installer
+digest. Stop if these are unavailable. Older single-signature releases
+do not provide this protection. Keep the verified file as `checked.sh`.
 
-```sh
-curl -fsSL https://get.specter.cash | sh
-```
-
-It runs [install/install.sh](install/install.sh), which asks nothing and needs
+The [installer](install/install.sh) needs
 only the tools a stock Mac or Linux computer has (`sh`, `curl`, `tar`,
 `sha256sum` or `shasum`); no OpenSSL. It downloads the release for this
 computer, its signature, and `ghost-verify`, a small static signature checker
@@ -77,17 +77,15 @@ mining address and how to check on the node.
 
 #### A public node for the Ghost Wallet
 
-On Linux, the same line with `--public` also publishes the node as a public
+On Linux with Tailscale already installed, the verified file with `--public` also publishes the node as a public
 node for the Ghost Wallet, with an HTTPS address of its own:
 
 ```sh
-curl -fsSL https://get.specter.cash | sh -s -- --public
+sh ./checked.sh --public
 ```
 
 After the plain install it keeps the node running at boot and after logout
-(`loginctl enable-linger`, with `sudo` if needed), installs
-[Tailscale](https://tailscale.com) with its official install script when it is
-missing, adds the node's Tailscale name to `HTTPVirtualHosts` in
+(`loginctl enable-linger`, with `sudo` if needed), adds the node's Tailscale name to `HTTPVirtualHosts` in
 `~/.ghost-node/config.toml`, restarts the node, and publishes only its HTTP RPC
 (eth, net, web3, ghost; still on `127.0.0.1`) with Tailscale Funnel at
 `/ghost-rpc`. The ghost methods are the read-only coin tree lookups the wallet
@@ -135,8 +133,7 @@ dashboard's pause control writes, the node's service starts it without
 The release key is `install/release-key.pub`, and `install.sh` pins the same
 key; a test keeps the two equal. The `ghost-verify` hashes in the
 repository's `install.sh` are all-zero placeholders, so that copy accepts no
-release: run the one line above, which fetches the copy a release publishes
-with its own checker hashes written in.
+release. Use the verified copy with the signed hashes filled in.
 
 See [docs/public-testnet.md](docs/public-testnet.md#join-it) for how to check
 that your node has synced and is on the same chain.
@@ -147,19 +144,8 @@ network. Until it has one, the Windows installers below refuse to install,
 with nothing installed, and a node built without the verifier refuses to start
 on a public network ([docs/windows-service.md](docs/windows-service.md)).
 
-On Windows (amd64 or arm64), the installers are these. In PowerShell:
-
-```powershell
-irm https://get.specter.cash/win | iex
-```
-
-or this into CMD:
-
-```bat
-curl -fsSL https://get.specter.cash/cmd -o "%TEMP%\ghost-install.cmd" && "%TEMP%\ghost-install.cmd" && del "%TEMP%\ghost-install.cmd"
-```
-
-They run [install/install.ps1](install/install.ps1) and
+For reference, the two Windows launchers are
+[install/install.ps1](install/install.ps1) and
 [install/install.cmd](install/install.cmd), which do the same thing and need no
 administrator rights: each downloads `ghost-setup-windows-<arch>.exe` from the
 release with `curl.exe`, over https only, and runs it only when its SHA-256
@@ -220,11 +206,11 @@ the installer cannot use is refused with nothing installed.
   To change it, run the install line again with the setting:
 
   ```sh
-  curl -fsSL https://get.specter.cash | GHOST_MINE_THREADS=2 sh
+  GHOST_MINE_THREADS=2 sh ./checked.sh
   ```
 
   ```powershell
-  $env:GHOST_MINE_THREADS='2'; irm https://get.specter.cash/win | iex
+  $env:GHOST_MINE_THREADS='2'; ./checked.ps1
   ```
 
   In CMD, run `set "GHOST_MINE_THREADS=2"` before the line above. On Linux and
@@ -238,7 +224,7 @@ the installer cannot use is refused with nothing installed.
   one installed before:
 
   ```powershell
-  $env:GHOST_NO_DASHBOARD='1'; irm https://get.specter.cash/win | iex
+  $env:GHOST_NO_DASHBOARD='1'; ./checked.ps1
   ```
 
 ## Building

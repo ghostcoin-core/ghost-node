@@ -1,11 +1,5 @@
-# Installs a Ghost node on Windows for the current user and starts it mining,
-# with no administrator rights. It asks nothing: paste the one line from the
-# README into PowerShell,
-#
-#	irm https://get.specter.cash/win | iex
-#
-# and when it finishes the node is installed, on the network, syncing and
-# mining, and it prints the mining address and how to check on the node.
+# Windows publication is disabled. Verify the launcher against the
+# approved installer manifest before using it when support is available.
 #
 # This script only fetches ghost-setup-windows-<arch>.exe from the release,
 # with curl.exe, which Windows 10 and 11 have, over https only, checks that its
@@ -24,9 +18,9 @@
 # GHOST_MINE_TO mines straight to a wallet address of your own, such as the
 # Ghost pop-up wallet's, instead of a newly generated mining key:
 #
-#	$env:GHOST_MINE_TO='0x...'; irm https://get.specter.cash/win | iex
+#	$env:GHOST_MINE_TO='0x...'; ./checked.ps1
 #
-# (on a Mac or Linux: curl -fsSL https://get.specter.cash | GHOST_MINE_TO=0x... sh)
+# (on a Mac or Linux: GHOST_MINE_TO=0x... sh ./checked.sh)
 #
 # It must be 0x followed by exactly 40 hex characters; anything else is
 # refused with nothing installed. This script then writes the config with
@@ -39,9 +33,9 @@
 # The node mines on half this computer's logical cores, rounded down and at
 # least 1. GHOST_MINE_THREADS chooses the number of cores instead:
 #
-#	$env:GHOST_MINE_THREADS='2'; irm https://get.specter.cash/win | iex
+#	$env:GHOST_MINE_THREADS='2'; ./checked.ps1
 #
-# (on a Mac or Linux: curl -fsSL https://get.specter.cash | GHOST_MINE_THREADS=2 sh)
+# (on a Mac or Linux: GHOST_MINE_THREADS=2 sh ./checked.sh)
 #
 # It must be a whole number from 1 to 9999; anything else is refused with
 # nothing installed. ghost-setup keeps it as GETH_MINER_THREADS, which geth
@@ -58,7 +52,7 @@
 # with nothing installed, and so is a port another program holds.
 # GHOST_NO_DASHBOARD=1 leaves it out:
 #
-#	$env:GHOST_NO_DASHBOARD='1'; irm https://get.specter.cash/win | iex
+#	$env:GHOST_NO_DASHBOARD='1'; ./checked.ps1
 #
 # The whole script is one script block that runs at its last line, so a
 # download cut short runs nothing.

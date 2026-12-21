@@ -99,7 +99,7 @@ printf 'approved archive with new key\n'
 	if _, err := os.Stat(filepath.Join(base, "update-approval")); !os.IsNotExist(err) {
 		t.Fatal("an automatic update enrolled an authority")
 	}
-	rootPin := strings.Split(root.pem(t), "\n")[1]
+	rootPin := root.pin(t)
 	t.Run("manual enrollment and interrupted mirror", func(t *testing.T) {
 		t.Cleanup(func() {
 			store("release-build", "10")
@@ -322,19 +322,34 @@ func TestOfflinePublication(t *testing.T) {
 	if out, err := runPinEnv(t, installer, dist, actionsEnv); err != nil {
 		t.Fatalf("prepare: %s (%v)", out, err)
 	}
-	candidate := readFile(t, installer)
+	const revision = "0123456789abcdef0123456789abcdef01234567"
+	candidate := strings.Replace(readFile(t, installer), "release_commit=UNCONFIGURED", "release_commit="+revision, 1)
 	for _, arch := range []string{"amd64", "arm64"} {
 		setup := []byte("setup-" + arch)
 		write(filepath.Join(dist, "ghost-setup-windows-"+arch+".exe"), setup)
 		candidate = strings.Replace(candidate, "windows_setup_"+arch+"=UNCONFIGURED", fmt.Sprintf("windows_setup_%s=%x", arch, sha256.Sum256(setup)), 1)
 	}
+	for _, ext := range []string{"ps1", "cmd"} {
+		body := []byte("launcher-" + ext)
+		write(filepath.Join(dist, "install."+ext), body)
+		candidate = strings.Replace(candidate, "windows_"+ext+"=UNCONFIGURED", fmt.Sprintf("windows_%s=%x", ext, sha256.Sum256(body)), 1)
+	}
 	write(installer, []byte(candidate))
+	checker := filepath.Join(root, "checkcandidate")
+	if out, err := exec.Command("go", "build", "-o", checker, "./checkcandidate").CombinedOutput(); err != nil {
+		t.Fatalf("build candidate checker: %v %s", err, out)
+	}
 	script := []byte(readFile(t, installer))
 	run := func(ok bool) {
 		t.Helper()
-		cmd := exec.Command("bash", gate, dist)
+		cmd := exec.Command("bash", gate, dist, checker)
 		cmd.Dir = root
-		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, actionsEnv...)
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "SHA=" + revision}, actionsEnv...)
+		for _, setting := range actionsEnv {
+			if tag, ok := strings.CutPrefix(setting, "GITHUB_REF_NAME="); ok {
+				cmd.Env = append(cmd.Env, "TAG="+tag)
+			}
+		}
 		out, err := cmd.CombinedOutput()
 		if ok != (err == nil) {
 			t.Fatalf("publish allowed=%v: %v %s", ok, err, out)
@@ -344,7 +359,20 @@ func TestOfflinePublication(t *testing.T) {
 	write(installer+".root.sig", signer.sign(script))
 	run(false)
 	write(installer+".root.sig", authority.sign(script))
+	run(false)
+	signed := authority.approve(t, script)
+	signed[len(signed)-1] ^= 1
+	write(installer+".root.sig", signed)
+	run(false)
+	signed[len(signed)-1] ^= 1
+	write(installer+".root.sig", signed)
 	run(true)
+	for _, ext := range []string{"ps1", "cmd"} {
+		path := filepath.Join(dist, "install."+ext)
+		write(path, []byte("other launcher"))
+		run(false)
+		write(path, []byte("launcher-"+ext))
+	}
 	setup := filepath.Join(dist, "ghost-setup-windows-arm64.exe")
 	write(setup, []byte("unapproved setup"))
 	run(false)
@@ -355,4 +383,68 @@ func TestOfflinePublication(t *testing.T) {
 	write(installer, script)
 	write(filepath.Join(dist, "ghost-node-linux-amd64.tar.gz"), []byte("another release"))
 	run(false)
+}
+
+// Only synthetic receipts are used. No request is sent to the hosting service.
+func TestPublicationReceipts(t *testing.T) {
+	const fake = `#!/usr/bin/env bash
+set -eu
+case "$*" in
+  *git/ref/tags/*) echo "$TAG_SHA";;
+  *git/ref/heads/main*) echo "$HEAD_SHA";;
+  *runs/15/approvals) echo "$REVIEWS";;
+  *runs/12) echo "$RUN";;
+  *artifacts/14) echo "$BLOB";;
+  *releases*) echo "$PREVIOUS";;
+  *) exit 1;;
+esac
+`
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(fake), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const revision = "0123456789abcdef0123456789abcdef01234567"
+	run := fmt.Sprintf(`{"id":12,"actor":{"id":10,"type":"User"},"triggering_actor":{"id":11,"type":"User"},"event":"push","path":".github/workflows/release.yml","head_branch":"v1.1.0","head_sha":"%s","conclusion":"success","repository":{"full_name":"example/node"},"run_attempt":1}`, revision)
+	blob := fmt.Sprintf(`{"id":14,"expired":false,"name":"release-candidate-1","workflow_run":{"id":12,"head_sha":"%s"}}`, revision)
+	const reviews = `[{"state":"approved","user":{"type":"User","id":16},"environments":[{"name":"release"}]}]`
+	for _, tc := range []struct{ name, field, value string }{
+		{"approved", "", ""},
+		{"tag workflow", "GITHUB_REF", "refs/tags/v1.1.0"},
+		{"other head", "HEAD_SHA", "other"},
+		{"tag moved", "TAG_SHA", "other"},
+		{"unprotected", "GITHUB_REF_PROTECTED", "false"},
+		{"retry", "GITHUB_RUN_ATTEMPT", "2"},
+		{"wrong version", "TAG", "v1.2.0"},
+		{"invalid run", "CANDIDATE", "12/other"},
+		{"wrong builder", "RUN", strings.Replace(run, "release.yml", "other.yml", 1)},
+		{"failed builder", "RUN", strings.Replace(run, "success", "failure", 1)},
+		{"different build", "BLOB", strings.Replace(blob, "12,", "13,", 1)},
+		{"wrong artifact", "ARTIFACT", "99"},
+		{"obsolete artifact", "BLOB", strings.Replace(blob, "candidate-1", "candidate-2", 1)},
+		{"other source", "BLOB", strings.Replace(blob, revision, "other", 1)},
+		{"expired", "BLOB", strings.Replace(blob, "false", "true", 1)},
+		{"self", "GITHUB_ACTOR_ID", "16"},
+		{"tagger", "REVIEWS", strings.Replace(reviews, "16", "10", 1)},
+		{"builder", "REVIEWS", strings.Replace(reviews, "16", "11", 1)},
+		{"other environment", "REVIEWS", strings.Replace(reviews, "release", "staging", 1)},
+		{"no approval", "REVIEWS", "[]"},
+		{"rejected", "REVIEWS", strings.Replace(reviews, "approved", "rejected", 1)},
+		{"automated", "REVIEWS", strings.Replace(reviews, "User", "Bot", 1)},
+		{"already published", "PREVIOUS", "v1.1.0"},
+		{"older", "PREVIOUS", "v1.0.0\nv1.1.1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("bash", "check-publication.sh")
+			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "GITHUB_REPOSITORY=example/node", "GITHUB_RUN_ID=15", "GITHUB_ACTOR_ID=13",
+				"GITHUB_REF=refs/heads/main", "GITHUB_REF_PROTECTED=true", "GITHUB_RUN_ATTEMPT=1",
+				"TAG=v1.1.0", "CANDIDATE=12", "ARTIFACT=14", "SHA=" + revision, "TAG_SHA=" + revision, "HEAD_SHA=" + revision,
+				"RUN=" + run, "BLOB=" + blob, "REVIEWS=" + reviews, "PREVIOUS=v1.0.9"}
+			if tc.field != "" {
+				cmd.Env = append(cmd.Env, tc.field+"="+tc.value)
+			}
+			if out, err := cmd.CombinedOutput(); (err == nil) != (tc.field == "") {
+				t.Fatalf("publication decision: %v %s", err, out)
+			}
+		})
+	}
 }

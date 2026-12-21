@@ -256,7 +256,7 @@ func newSeedHarness(t *testing.T, units []string, releaseTag string, releaseBuil
 	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
 	h.writeFile(h.keyFile, pubPEM, 0644)
 	h.rootSigner = newSigner(t)
-	h.writeFile(filepath.Join(h.root, "update-root.pub"), []byte(h.rootSigner.pem(t)), 0644)
+	h.writeFile(filepath.Join(h.root, "update-root.pub"), []byte(h.rootSigner.pin(t)+"\n"), 0644)
 	h.writeFile(filepath.Join(h.root, "ghost-verify"), builtVerifier(t), 0755)
 
 	// Create local bare git repo with the release tag pointing to a real commit.
@@ -431,7 +431,7 @@ openssl pkeyutl -verify -pubin -inkey "$1" -rawin -in "$2" -sigfile "$3" >/dev/n
 	if releaseBuild != "" {
 		fmt.Fprintf(&installBuf, "release_build=%s\n", releaseBuild)
 	}
-	fmt.Fprintf(&installBuf, "update_root=%s\nupdate_issued=%d\n", strings.Split(h.rootSigner.pem(h.t), "\n")[1], time.Now().Unix()-60)
+	fmt.Fprintf(&installBuf, "update_root=%s\nupdate_issued=%d\n", h.rootSigner.pin(h.t), time.Now().Unix()-60)
 	fmt.Fprintf(&installBuf, "-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n", h.keyB64)
 	fmt.Fprintf(&installBuf, "%s %s\n", platform, verifierSum)
 	fmt.Fprintf(&installBuf, "%s %s\n", asset, archiveSum)
@@ -442,7 +442,7 @@ openssl pkeyutl -verify -pubin -inkey "$1" -rawin -in "$2" -sigfile "$3" >/dev/n
 
 	h.releaseFile["install.sh"] = installBytes
 	h.releaseFile["install.sh.sig"] = installSig
-	h.releaseFile["install.sh.root.sig"] = h.rootSigner.sign(installBytes)
+	h.releaseFile["install.sh.root.sig"] = h.rootSigner.approve(h.t, installBytes)
 	h.releaseFile[verifierName] = verifierBytes
 	h.releaseFile[asset] = archiveBytes
 	h.releaseFile[asset+".sig"] = archiveSig

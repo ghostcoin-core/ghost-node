@@ -18,11 +18,9 @@ but opening it helps the network.
 
 ### 1. Install and start the node
 
-```sh
-curl -fsSL https://get.specter.cash | sh
-```
-
-This is the one-line installer: it checks the release's signature, installs
+Follow the [verified installation procedure](emergency-release.md#first-installation-and-migration).
+Wait for an independently approved release if you cannot authenticate the
+required inputs. The verified installer checks the release and sets up
 the node in `~/.ghost-node` with a new mining address, and starts it as a
 user service with mining on. It ends by printing the mining address, the
 Ghost Node Dashboard link, and how to check on the node.

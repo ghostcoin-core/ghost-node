@@ -1,0 +1,130 @@
+name: Publish approved node
+
+# Keep signing credentials out of tag workflows. The release environment
+# must allow only protected main and require a separate human reviewer.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Reviewed version tag at the current main commit
+        type: string
+        required: true
+      candidate_run:
+        description: Successful Release run ID for that tag
+        type: string
+        required: true
+      artifact:
+        description: Exact candidate artifact ID reviewed offline
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: sign and publish
+    if: github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+      SHA: ${{ github.sha }}
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require a separate reviewer and the exact approved build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate_run }}
+          ARTIFACT: ${{ inputs.artifact }}
+        run: bash install/check-publication.sh
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build checker from the protected source
+        run: go build -mod=readonly -o "$RUNNER_TEMP/checkcandidate" ./install/checkcandidate
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run }}
+          artifact-ids: ${{ inputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Require independent approval of the installer and the files it pins
+        env:
+          APPROVAL: ${{ secrets.GHOST_UPDATE_APPROVAL_B64 }}
+        run: |
+          set -euo pipefail
+          test -n "$APPROVAL" || { echo "::error::Missing detached approval from the offline signer"; exit 1; }
+          [[ -d dist && ! -L dist ]]
+          [[ ! -e dist/install.sh.root.sig && ! -L dist/install.sh.root.sig ]]
+          printf '%s' "$APPROVAL" | base64 --decode > dist/install.sh.root.sig
+          bash install/check-approval.sh dist "$RUNNER_TEMP/checkcandidate"
+      - name: Sign
+        env:
+          GHOST_RELEASE_SIGNING_KEY: ${{ secrets.GHOST_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/release.key"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$GHOST_RELEASE_SIGNING_KEY" >"$key"
+          openssl pkey -in "$key" -pubout -out "$RUNNER_TEMP/signing.pub"
+          if ! cmp -s <(openssl pkey -pubin -in "$RUNNER_TEMP/signing.pub" -outform DER) \
+                      <(openssl pkey -pubin -in install/release-key.pub -outform DER); then
+            echo "::error::GHOST_RELEASE_SIGNING_KEY is not the key of install/release-key.pub; the installer would refuse this release."
+            exit 1
+          fi
+          count=0
+          for archive in dist/ghost-node-{linux,darwin}-{amd64,arm64}.tar.gz; do
+            openssl pkeyutl -sign -inkey "$key" -rawin -in "$archive" -out "$archive.sig"
+            test "$(wc -c <"$archive.sig")" -eq 64
+            openssl pkeyutl -verify -pubin -inkey install/release-key.pub -rawin -in "$archive" -sigfile "$archive.sig"
+            count=$((count + 1))
+          done
+          # linux and darwin, amd64 and arm64: no Windows archive.
+          test "$count" -eq 4
+          files=0
+          for f in dist/ghost-setup-windows-amd64.exe dist/ghost-setup-windows-arm64.exe \
+                   dist/ghost-verify-linux-amd64 dist/ghost-verify-linux-arm64 \
+                   dist/ghost-verify-darwin-amd64 dist/ghost-verify-darwin-arm64 \
+                   dist/install.sh dist/install.ps1 dist/install.cmd; do
+            openssl pkeyutl -sign -inkey "$key" -rawin -in "$f" -out "$f.sig"
+            test "$(wc -c <"$f.sig")" -eq 64
+            openssl pkeyutl -verify -pubin -inkey install/release-key.pub -rawin -in "$f" -sigfile "$f.sig"
+            files=$((files + 1))
+          done
+          test "$files" -eq 9
+          (cd dist && sha256sum ghost-node-{linux,darwin}-{amd64,arm64}.tar.gz ghost-setup-windows-{amd64,arm64}.exe ghost-verify-linux-amd64 ghost-verify-linux-arm64 \
+            ghost-verify-darwin-amd64 ghost-verify-darwin-arm64 install.sh install.ps1 install.cmd >SHA256SUMS)
+          ls -l dist
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$TAG"
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$SHA"
+          gh release create "$tag" dist/ghost-node-{linux,darwin}-{amd64,arm64}.tar.gz dist/ghost-node-{linux,darwin}-{amd64,arm64}.tar.gz.sig \
+            dist/ghost-setup-windows-amd64.exe dist/ghost-setup-windows-amd64.exe.sig \
+            dist/ghost-setup-windows-arm64.exe dist/ghost-setup-windows-arm64.exe.sig \
+            dist/ghost-verify-linux-amd64 dist/ghost-verify-linux-amd64.sig \
+            dist/ghost-verify-linux-arm64 dist/ghost-verify-linux-arm64.sig \
+            dist/ghost-verify-darwin-amd64 dist/ghost-verify-darwin-amd64.sig \
+            dist/ghost-verify-darwin-arm64 dist/ghost-verify-darwin-arm64.sig \
+            dist/install.sh dist/install.sh.sig dist/install.sh.root.sig dist/install.ps1 dist/install.ps1.sig \
+            dist/install.cmd dist/install.cmd.sig dist/SHA256SUMS \
+            --verify-tag --title "Ghost node $tag" --latest \
+            --notes "Ghost node built from $SHA. Verify install.sh with its offline .root.sig and online .sig before running it. Windows node installation remains disabled."

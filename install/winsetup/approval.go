@@ -53,7 +53,7 @@ func (s *setup) candidate() (*candidate, error) {
 	if err != nil {
 		return nil, err
 	}
-	offline, err := s.download(base+".root.sig", ed25519.SignatureSize)
+	offline, err := s.download(base+".root.sig", approval.SignatureSize)
 	if err != nil {
 		return nil, err
 	}

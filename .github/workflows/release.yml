@@ -6,11 +6,8 @@ name: Release
 # exact installer bytes under the independently pinned offline authority and
 # a separate online signature. A merge to main publishes nothing.
 #
-# Signing runs only in the `release` environment, which holds the key, takes
-# only runs for v* tags, and waits for a required reviewer to approve each run
-# in GitHub before the job starts. Before it signs anything the job checks that
-# the tag's commit is on main and that the tag's build number is higher than
-# the latest release's. How a release is cut is in docs/emergency-release.md.
+# A tag cannot enter the signing environment. The separate, manually
+# dispatched workflow in publish.yml runs only from protected main.
 #
 # Each node archive holds geth and ghost-dash. The offline-approved installer
 # pins the platform archives and checkers by SHA-256. Each archive also
@@ -21,14 +18,6 @@ name: Release
 # pinned in build/dashboard-commit and nothing else, with CGO_ENABLED=0 and
 # -trimpath, so it is static and reproducible; build/check-reproducible.sh
 # builds it twice too. To ship a newer dashboard, change that file.
-#
-# The private key is the `release` environment's secret
-# GHOST_RELEASE_SIGNING_KEY: the PEM (PKCS#8) ed25519 private key, as
-# `openssl genpkey -algorithm ed25519` writes it. A tag pushed while the
-# secret is not set fails the run, with the archives kept as workflow
-# artifacts and nothing published. A key whose public half is not
-# install/release-key.pub fails the run, since the installer would refuse
-# everything it signed.
 #
 # The same release also carries the installers, each signed the same way:
 # install/install.sh, install/install.ps1 and install/install.cmd, and
@@ -54,6 +43,10 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - .github/workflows/publish.yml
+      - install/checkcandidate/**
+      - install/check-publication.sh
+      - install/install.sh
       - build/dashboard-commit
       - install/pin-verifier-hashes.sh
       - install/check-approval.sh
@@ -65,11 +58,6 @@ on:
 permissions:
   contents: read
 
-# Each tag builds in its own group. The sign and publish job of every tag
-# shares one group, so releases are published one at a time, and that job
-# refuses a tag whose build number is not above the latest release's, so an
-# older tag approved later never replaces a newer one as latest. A running
-# release is never cancelled.
 concurrency:
   group: release-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -288,8 +276,6 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    outputs:
-      candidate: ${{ steps.candidate.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -358,6 +344,13 @@ jobs:
           fi
           test "$(grep -cx 'update_issued=0' dist/install.sh)" = 1
           sed -i "s/^update_issued=0$/update_issued=$(date -u +%s)/" dist/install.sh
+          test "$(grep -cx 'release_commit=UNCONFIGURED' dist/install.sh)" = 1
+          sed -i "s/^release_commit=UNCONFIGURED$/release_commit=$GITHUB_SHA/" dist/install.sh
+          for ext in ps1 cmd; do
+            digest=$(sha256sum "dist/install.$ext" | cut -d' ' -f1)
+            test "$(grep -cx "windows_$ext=UNCONFIGURED" dist/install.sh)" = 1
+            sed -i "s/^windows_$ext=UNCONFIGURED$/windows_$ext=$digest/" dist/install.sh
+          done
           sha256sum dist/install.sh
       - name: Preserve the exact release candidate for independent approval
         id: candidate
@@ -367,152 +360,3 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 14
-
-  publish:
-    name: sign and publish
-    needs: prepare
-    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    # The signing key is a secret of this environment only. It takes only runs
-    # for v* tags and holds each run until a required reviewer approves it.
-    environment: release
-    concurrency:
-      group: release-publish
-      cancel-in-progress: false
-    permissions:
-      contents: write
-    steps:
-      - name: Is the release key set
-        id: key
-        env:
-          HAS_KEY: ${{ secrets.GHOST_RELEASE_SIGNING_KEY != '' }}
-        run: |
-          if [ "$HAS_KEY" != true ]; then
-            echo "::error::The release environment's secret GHOST_RELEASE_SIGNING_KEY is not set, so this tag is not signed or published. The unsigned archives are kept as this run's artifacts."
-            exit 1
-          fi
-          echo "present=true" >>"$GITHUB_OUTPUT"
-      # A release is cut only from a reviewed commit on main, and only forward:
-      # a tag that is not vMAJOR.MINOR.PATCH, whose commit is not on main, or
-      # whose build number is not above every published release's fails here,
-      # before the key is read. install/pin-verifier-hashes.sh checks the tag's
-      # form again and pins its build number.
-      - name: Check the tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          part='(0|[1-9][0-9]{0,2})'
-          build_of() {
-            [[ $1 =~ ^v$part\.$part\.$part$ ]] || return 1
-            echo $(( BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3] ))
-          }
-          if ! build=$(build_of "$TAG") || [ "$build" -eq 0 ]; then
-            echo "::error::The tag $TAG is not vMAJOR.MINOR.PATCH (each part 0 to 999, above v0.0.0)."
-            exit 1
-          fi
-          status=$(gh api "repos/$GH_REPO/compare/main...$SHA" --jq .status)
-          if [ "$status" != identical ] && [ "$status" != behind ]; then
-            echo "::error::The tag $TAG points at $SHA, which is not on main (compare status: $status). Releases are cut only from merged commits."
-            exit 1
-          fi
-          # Every published release's tag; a failed lookup fails the run.
-          tags=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
-          latest=none
-          latest_build=0
-          while IFS= read -r t; do
-            if [ -n "$t" ] && b=$(build_of "$t") && [ "$b" -gt "$latest_build" ]; then
-              latest=$t
-              latest_build=$b
-            fi
-          done <<<"$tags"
-          if [ "$build" -le "$latest_build" ]; then
-            echo "::error::The tag $TAG is build $build, not above the highest release $latest (build $latest_build). The updater would refuse it."
-            exit 1
-          fi
-          echo "Releasing $TAG, build $build, from $SHA on main; the highest release so far is $latest (build $latest_build)."
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            install/release-key.pub
-            install/install.sh
-            install/check-approval.sh
-          sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.prepare.outputs.candidate }}
-          merge-multiple: true
-          path: dist
-      - name: Require independent approval of the installer and the files it pins
-        env:
-          APPROVAL: ${{ secrets.GHOST_UPDATE_APPROVAL_B64 }}
-        run: |
-          set -euo pipefail
-          test -n "$APPROVAL" || { echo "::error::Missing detached approval from the offline signer"; exit 1; }
-          printf '%s' "$APPROVAL" | base64 --decode > dist/install.sh.root.sig
-          bash install/check-approval.sh dist
-      - name: Sign
-        if: steps.key.outputs.present == 'true'
-        env:
-          GHOST_RELEASE_SIGNING_KEY: ${{ secrets.GHOST_RELEASE_SIGNING_KEY }}
-        run: |
-          set -euo pipefail
-          umask 077
-          key="$RUNNER_TEMP/release.key"
-          trap 'rm -f "$key"' EXIT
-          printf '%s\n' "$GHOST_RELEASE_SIGNING_KEY" >"$key"
-          openssl pkey -in "$key" -pubout -out "$RUNNER_TEMP/signing.pub"
-          if ! cmp -s <(openssl pkey -pubin -in "$RUNNER_TEMP/signing.pub" -outform DER) \
-                      <(openssl pkey -pubin -in install/release-key.pub -outform DER); then
-            echo "::error::GHOST_RELEASE_SIGNING_KEY is not the key of install/release-key.pub; the installer would refuse this release."
-            exit 1
-          fi
-          count=0
-          for archive in dist/ghost-node-*.tar.gz; do
-            openssl pkeyutl -sign -inkey "$key" -rawin -in "$archive" -out "$archive.sig"
-            test "$(wc -c <"$archive.sig")" -eq 64
-            openssl pkeyutl -verify -pubin -inkey install/release-key.pub -rawin -in "$archive" -sigfile "$archive.sig"
-            count=$((count + 1))
-          done
-          # linux and darwin, amd64 and arm64: no Windows archive.
-          test "$count" -eq 4
-          files=0
-          for f in dist/ghost-setup-windows-amd64.exe dist/ghost-setup-windows-arm64.exe \
-                   dist/ghost-verify-linux-amd64 dist/ghost-verify-linux-arm64 \
-                   dist/ghost-verify-darwin-amd64 dist/ghost-verify-darwin-arm64 \
-                   dist/install.sh dist/install.ps1 dist/install.cmd; do
-            openssl pkeyutl -sign -inkey "$key" -rawin -in "$f" -out "$f.sig"
-            test "$(wc -c <"$f.sig")" -eq 64
-            openssl pkeyutl -verify -pubin -inkey install/release-key.pub -rawin -in "$f" -sigfile "$f.sig"
-            files=$((files + 1))
-          done
-          test "$files" -eq 9
-          (cd dist && sha256sum ghost-node-*.tar.gz ghost-setup-windows-*.exe ghost-verify-linux-amd64 ghost-verify-linux-arm64 \
-            ghost-verify-darwin-amd64 ghost-verify-darwin-arm64 install.sh install.ps1 install.cmd >SHA256SUMS)
-          ls -l dist
-      - name: Publish the release
-        if: steps.key.outputs.present == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          tag="$TAG"
-          gh release create "$tag" dist/ghost-node-*.tar.gz dist/ghost-node-*.tar.gz.sig \
-            dist/ghost-setup-windows-amd64.exe dist/ghost-setup-windows-amd64.exe.sig \
-            dist/ghost-setup-windows-arm64.exe dist/ghost-setup-windows-arm64.exe.sig \
-            dist/ghost-verify-linux-amd64 dist/ghost-verify-linux-amd64.sig \
-            dist/ghost-verify-linux-arm64 dist/ghost-verify-linux-arm64.sig \
-            dist/ghost-verify-darwin-amd64 dist/ghost-verify-darwin-amd64.sig \
-            dist/ghost-verify-darwin-arm64 dist/ghost-verify-darwin-arm64.sig \
-            dist/install.sh dist/install.sh.sig dist/install.sh.root.sig dist/install.ps1 dist/install.ps1.sig \
-            dist/install.cmd dist/install.cmd.sig dist/SHA256SUMS \
-            --verify-tag --title "Ghost node $tag" --latest \
-            --notes "Ghost node built from $SHA. Verify install.sh with its offline .root.sig and online .sig before running it. Windows node installation remains disabled."

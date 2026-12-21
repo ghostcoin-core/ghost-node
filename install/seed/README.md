@@ -14,9 +14,9 @@ The updater recognizes legacy release tags to migrate an existing
 installation. A new binary requires a numbered, co-signed release. It
 refuses downgrades and rejects version zero. Before the first update, use
 the [independent enrollment procedure](../../docs/emergency-release.md).
-Install a trusted checker and the offline **public** key separately under
+Install a trusted checker and the offline **public** pin separately under
 administrator control. Make both files and their parent directory writable
-only by the administrator. Keep the approval private key offline.
+only by the administrator. Keep both approval private keys offline.
 
 ## Default layout
 
@@ -34,7 +34,7 @@ only by the administrator. Keep the approval private key offline.
   requires a matching saved binary and receipt. An unknown replacement
   executable cannot serve as the backup for a future restart.
 - Data directories: `/var/lib/ghost-seed/seed1`, `seed2`, `seed3`, `miner`
-- Independent authority in PEM format at `/etc/ghost-seed/update-root.pub`
+- One-line independent Ed25519 and SLH-DSA pin at `/etc/ghost-seed/update-root.pub`
 - Trusted local checker at `/etc/ghost-seed/ghost-verify` with `--approve` support
 - Lock file: `/run/ghost-seed-update.lock`
 

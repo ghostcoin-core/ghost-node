@@ -12,37 +12,51 @@ before signing. Existing releases and existing installations still follow
 their original policy. This procedure covers numbered Linux and macOS node
 installers and the seed updater. Windows node installation stays disabled.
 
-Keep an Ed25519 approval key under independent, offline custody, separate
-from the release signer, build machines, hosting accounts and repository
-administrators. Keep a tested recovery copy offline. Never upload the private
-key to the build system. Review and publish only the public key in the
-`update_root` line in `install/install.sh` and the matching `updateRoot`
-constant in `install/winsetup/approval.go`. Encode the DER SubjectPublicKeyInfo
-as one line of base64. Distribute its fingerprint by a separate authenticated
-channel. The two keys must differ. Set up the release environment to restrict
-access to approved tags and independent reviewers. Require two-factor
-authentication for organization members. Check these settings separately.
+Under independent offline custody, keep an Ed25519 approval key and a
+[SLH-DSA-SHAKE-128s](https://csrc.nist.gov/pubs/fips/205/final) approval
+key. Keep both separate from the online Ed25519 release signer, build
+machines, hosting accounts and repository administrators. The approval
+keys must be generated independently. Never upload either private key.
+Before enrollment, recover each key on an isolated machine from its
+encrypted backup and verify a fresh, non-release challenge. Keep that
+receipt, the key fingerprints and custodians' sign-off off the build host.
 
-For a first install or migration, authenticate the public key, the expected
-release and a local copy of `ghost-verify` independently. For example, build
-the checker from a previously reviewed, authenticated checkout with
-`go build -o ghost-verify ./install/verify`. Download `install.sh`,
-`install.sh.sig` and `install.sh.root.sig` as files in a private directory.
-With a trusted checker on the path and the independent public key in
-`update-root.pub`, check the exact installer before executing it.
+The public pin is one ASCII line. Join the standard padded base64 of the
+Ed25519 DER SubjectPublicKeyInfo and the standard padded base64 of the
+32 raw SLH-DSA public key bytes with a single period. Set both
+`update_root` in `install/install.sh` and `updateRoot` in
+`install/winsetup/approval.go` to that pin. Authenticate the pin by a
+separate channel. Refuse any classical-only pin or signature.
+
+Allow only the protected `main` branch in the release environment. Require
+independent reviewers, prevent self-review and prohibit bypass. Restrict
+publication access, require two-factor sign-in and check the settings
+separately. A different account is necessary but does not establish
+independent custody.
+
+### First installation and migration
+
+Authenticate a local checker, the public pin, the expected build number
+and the expected SHA-256 of the complete installer independently of the
+download site and previous signer. For example, build the checker from
+a previously authenticated checkout with
+`go build -mod=readonly -o ghost-verify ./install/verify`. In a fresh
+private directory place the checker, the pin in `update-root.pub`, and
+the downloaded `install.sh`, `install.sh.sig` and `install.sh.root.sig`.
+With `BUILD` and `SHA256` set to the independently confirmed values, run
 
 ```sh
-root=$(openssl pkey -pubin -in update-root.pub -outform DER | openssl base64 -A) &&
-  ghost-verify --approve "$root" ./install.sh > approved-release.pub
+umask 077
+./ghost-verify --verified-installer update-root.pub "$BUILD" "$SHA256" install.sh > checked.sh &&
+  sh ./checked.sh
 ```
 
-Only proceed on success. Check the signed build against the expected release,
-then run that same file with `sh ./install.sh`. A script fetched directly into
-a shell can run before it tries to check itself. A key obtained solely from
-the download site or the previous single signer cannot establish independent
-trust. Enroll older installations through this same verified first-install
-process. An automatic update refuses to enroll a missing authority.
-For seeds, provision the local checker and public key as described in
+The checker writes only the exact bytes it verified. No downloaded shell
+code runs before approval. Never pipe a download directly into a shell.
+Pause legacy automatic updates before enrollment. A legacy host needs a
+higher build. Confirm the running executable and new receipt, then enable
+the new updater. An automatic update cannot enroll a missing authority.
+For seeds, provision the local checker and public pin as described in
 [the seed guide](../install/seed/README.md).
 
 ## Who builds
@@ -61,27 +75,35 @@ for organization members and an independent reviewer for publication.
 
 ## How a release is cut
 
-1. Review the change and checks on the merged commit. Tag it
+1. Review the change and checks on the merged commit. Create a lightweight tag at the protected branch tip named
    `vMAJOR.MINOR.PATCH`, with each component from 0 to 999 and no leading
    zeros. Build number `MAJOR*1000000 + MINOR*1000 + PATCH` must be positive
    and greater than every published release. Never reuse a version.
 2. The [release workflow](../.github/workflows/release.yml) builds the tag.
-   Preparation pins checkers, archives and Windows setup files by SHA-256, embeds
-   the build and UTC issue time, and saves the exact candidate artifact.
+   Preparation pins checkers, archives, Windows setup files and launchers by
+   SHA-256, embeds the source commit, build and UTC issue time, and saves the exact candidate artifact.
    Verify the tag, commit, artifact ID and installer digest for this attempt.
 3. The offline reviewer independently checks the source, release public key,
    URL, version, issue time, checker, setup and archive hashes against clean
    rebuilds. Compare the entire installer to the reviewed template with
    those substitutions. Check the exact bytes, including the outer shell.
-   Refuse unexplained differences. Sign that file once with the offline
-   authority. Use a raw 64-byte Ed25519 detached signature.
+   Refuse unexplained differences. Sign the exact file with both offline
+   keys. Concatenate the raw 64-byte Ed25519 signature and the 7,856-byte
+   pure SLH-DSA-SHAKE-128s signature, in that order. Use the ASCII context
+   `ghost-node/installer-approval/v1` only for SLH-DSA. The result is
+   `install.sh.root.sig`. Neither signature is optional.
 4. Transfer only that signature as one line of base64 to the protected
    `release` environment setting `GHOST_UPDATE_APPROVAL_B64` before the
    deployment is approved. The approval is public. It is bound to exactly
    one installer, including its issue time. A new candidate needs fresh
    review and approval. Overlapping releases must be serialized.
-5. The independent environment reviewer checks the tag and candidate, then
-   approves the matching run. Publication checks the tag on `main`, build
+5. Start the [publication workflow](../.github/workflows/publish.yml)
+   on protected `main` with the tag, candidate run ID and artifact ID.
+   The independent environment reviewer checks the exact candidate and
+   approves the matching run. The reviewer must differ from both the
+   publisher and the people who started the candidate build. Start a
+   fresh publication for a retry. A moved branch needs a new candidate.
+   Publication checks the recorded approval, source, artifact, build
    order and offline approval against the reviewed source and downloaded
    candidate before using `GHOST_RELEASE_SIGNING_KEY`. The online signer
    produces a separate raw `.sig` for each file. The published assets
@@ -91,8 +113,8 @@ for organization members and an independent reviewer for publication.
 ## What installed nodes enforce
 
 The scheduled updater uses its own pinned checker and offline public key
-to authenticate the new installer **before** executing it. Both signatures
-must match the same bytes. The offline signature authorizes the embedded
+to authenticate the new installer **before** executing it. All three signatures
+must match the same bytes. Offline approval authorizes the embedded
 online key only for that installer and the files it pins. A numbered
 installer repeats the checks on its own release, compares its running
 installer body and checks the archive hash and signature before unpacking.
@@ -138,7 +160,14 @@ guarantee availability or prove that the newest release was served.
 
 If the offline authority is lost or suspected compromised, stop automatic
 updates. Authenticate a replacement authority and checker out of band and
-re-enroll each host. No downloaded installer may silently replace that root.
+re-enroll each host. Preserve the existing data, a trusted backup and
+the highest accepted build independently. Do not erase the approval
+receipt or lower the floor. Restore the original authority from its
+verified offline backup when safe. A genuinely different authority needs
+a fresh, separately authenticated installation above the old floor on
+trusted media. Check its running binary and receipt before restoring
+data or enabling automatic updates. No downloaded installer may silently
+replace that root.
 
 ## How operators are told
 

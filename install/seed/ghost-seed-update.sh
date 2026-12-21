@@ -674,19 +674,19 @@ main() {
 
 		# 1. Use only an independently installed verifier and offline root
 		# to bind this exact script to the current release key. No downloaded
-		# executable is run until both signatures and the time window pass.
-		local root_b64
+		# executable is run until all signatures and the time window pass.
+		local root_pin
 		[ "$tag_kind" = semver ] || refuse "a new release needs a signed build number"
 		[ -x "$AUTHORIZER" ] || refuse "the local approval checker is not installed"
-		root_b64=$(openssl pkey -pubin -in "$AUTHORITY" -outform DER | openssl base64 -A) ||
+		root_pin=$(cat "$AUTHORITY") ||
 			refuse "the local update authority is missing or invalid"
-		if [ -z "$root_b64" ] || [ "$root_b64" = "$KEY_B64" ]; then
+		if [ -z "$root_pin" ] || [ "${root_pin%%.*}" = "$KEY_B64" ]; then
 			refuse "the update authority must be independent of the old release key"
 		fi
 		fetch "$dl/install.sh" "$work/install.sh"
 		fetch "$dl/install.sh.sig" "$work/install.sh.sig"
 		fetch "$dl/install.sh.root.sig" "$work/install.sh.root.sig"
-		"$AUTHORIZER" --approve "$root_b64" "$work/install.sh" >"$work/approved.pub" ||
+		"$AUTHORIZER" --approve "$root_pin" "$work/install.sh" >"$work/approved.pub" ||
 			refuse "the installer lacks a current independent approval"
 		KEY="$work/approved.pub"
 		approved_hash=$(sha256sum "$work/install.sh" | cut -d' ' -f1)

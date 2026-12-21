@@ -25,7 +25,7 @@
 // bytes. It exits 0 only when the signature is valid, 1 when it is not, and 2
 // when it cannot check.
 //
-// The release builds it statically, with the standard library only.
+// The static build uses CIRCL for the mandatory SLH-DSA approval.
 package main
 
 import (
@@ -33,6 +33,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/ethereum/go-ethereum/install/internal/approval"
 )
@@ -63,8 +64,8 @@ func run(args []string) int {
 		}
 		return 0
 	}
-	if len(args) > 0 && args[0] == "--approve" {
-		if err := approveFiles(args[1:]); err != nil {
+	if len(args) > 0 && (args[0] == "--approve" || args[0] == "--verified-installer") {
+		if err := checkFiles(args, os.Stdout, time.Now()); err != nil {
 			fmt.Fprintf(os.Stderr, "ghost-verify: %v\n", err)
 			return 2
 		}
