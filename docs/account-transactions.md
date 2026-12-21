@@ -536,6 +536,12 @@ It is zero until the account registers its key. The registry holds no code
 and no balance and gets nonce 1 when first written; only the node's own
 rules write its storage.
 
+Registration also records the scheme. For an ML-DSA-44 key the node
+stores the first 32 bytes of the ML-DSA public key hash (`tr[0..32]`) at
+`types.GhostMLDSAKeyHashKey(account)`. This separate word is the identity
+that the public-root proof checks. Account transactions with their own
+signature still use the tagged identity above.
+
 A key registration is an account transaction (type `0x52`, with its raw
 signature) to the registry with no value and no data. It runs no code: it
 takes the account's nonce and its gas, and records the identity of the key
@@ -566,7 +572,7 @@ and the signature: `chain_id`, `nonce`, `max_priority_fee_per_gas`,
 type `0x52`; an unknown scheme is refused. Its hash is
 `keccak256(0x57 || rlp(list))`, the binding included. A binding is
 
-    account (20) | key identity (32) | transaction hash (32)
+    account (20) | ML-DSA key hash (32) | transaction hash (32)
 
 where the transaction hash, what the account's key signs and the root
 proves, covers every field but the binding:
@@ -602,8 +608,8 @@ bundle it has no sender, nonce or signature (`types.ErrNoSender`).
 
 The node builds the root's public inputs itself, from the binding
 transactions of the block that follow the root, in block order, on the
-state at the root: for each, the account it carries, the key identity read
-from state and the transaction hash the node computes
+state at the root. For each it uses the account, the registered ML-DSA key
+hash from `types.GhostRecordedMLDSAKeyHash` and the recomputed transaction hash
 (`ghostpriv.NodeBinding`). Nothing is taken from the proof or from the
 root. Then:
 
@@ -645,9 +651,10 @@ failure makes the block invalid too:
    lists a binding for it (`ErrPublicRootCount`);
 2. a known scheme and integer fields of at most 256 bits;
 3. the chain id is this chain's (`types.ErrInvalidChainId`);
-4. the account has a key identity recorded and the binding carries it
-   (`ErrPublicKeyIdentity`): an account must register its key before it
-   sends a binding transaction;
+4. the binding carries the registered ML-DSA key hash
+   (`ErrPublicKeyIdentity`). The declared scheme must match the recorded
+   ML-DSA scheme and remain eligible at the current block
+   (`ErrPublicKeyScheme`). See `ghostpriv.CheckBindingForBlock`;
 5. the binding's transaction hash is the one the node computes
    (`ErrPublicRootBinding`);
 6. the node's binding is the next one the root proved

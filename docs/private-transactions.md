@@ -545,6 +545,17 @@ committed: a bundle of one version 2 reveal, whose block imports on a test
 chain that commits its coin, and a public root over one ML-DSA-44
 known-answer signature (`core/ghostpriv/verifier_cgo_root_test.go`).
 
+A separate release test imports an account registration in block one
+and its payment under a production public root in block two. The key field
+is the registered ML-DSA hash, distinct from the tagged account identity.
+The test checks the exact recipient balance and nonce, refuses the tagged
+identity in its place and rejects a changed recipient. The statements job
+reads the public fixture `core/ghostpriv/testdata/registered_public_root.bin.gz`.
+The optional command `bash build/check-verifier-fixtures.sh registered`
+regenerates and verifies a fresh proof with the full prover. The proof
+contains one test binding. This is a compatibility check, with no claim
+about a full block or the soundness of the proof system.
+
 Run the same checks as the verifier jobs from the repository root.
 
 ```sh
