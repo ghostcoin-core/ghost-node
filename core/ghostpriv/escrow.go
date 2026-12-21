@@ -177,6 +177,14 @@ func slotFromWords(w [EscrowSlotWords]common.Hash) *EscrowSlot {
 	}
 }
 
+// ReadEscrowRemaining returns the same balance as ReadEscrowSlot, or zero
+// for an absent slot. Only word 1 holds the balance. A zero balance alone
+// says nothing about existence, ownership or whether the slot is open.
+func ReadEscrowRemaining(st StateDB, marker common.Hash) *uint256.Int {
+	word := st.GetState(ghost.EscrowAccount, EscrowSlotKey(marker, 1))
+	return getAmount(word[:])
+}
+
 // ReadEscrowSlot returns the slot of marker, and false when no slot was ever
 // opened under it. A closed slot is returned with Open false.
 func ReadEscrowSlot(st StateDB, marker common.Hash) (*EscrowSlot, bool) {

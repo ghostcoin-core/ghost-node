@@ -128,7 +128,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [roots, statements, holding]
+        suite: [roots, statements, holding, returns]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -212,5 +212,5 @@ jobs:
           merge-multiple: true
       - name: Two machines built the same linux-amd64 geth
         run: |
-          cat *.sha256
+          cat -- *.sha256
           cmp geth-linux-amd64-build.sha256 geth-linux-amd64.sha256
