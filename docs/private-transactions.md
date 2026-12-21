@@ -626,15 +626,39 @@ signatures the root stands for.
 
 ## Root verification time
 
-Spec 07, section 4, gives the node a budget of 3,000 ms to verify the four
-root proofs of a block. No verification time is recorded against it yet. A
-time counts only when it is measured on named hardware, with the real linked
-verifier, over real root proofs of spec 07's shapes; the stub verifier above
-checks one hash and times nothing of a proof, and the linked verifier's
-tests verify test-shape roots only, far below those shapes. The measurement
-waits for a real Poseidon2 shrink proof of those shapes and its key; until
-one exists the benchmark is blocked, and this document gives no time,
-measured or estimated.
+Measured on 2026-12-21 UTC on one DGX Spark with 20 Arm cores (10 Cortex-X925
+and 10 Cortex-A725) and 121.7 GiB of memory. The linked node verifier took
+**166 ms median and 194 ms worst** for four sequential root verifications
+per round. All ten measured rounds fit the 3,000 ms budget in spec 07
+section 4. One successful verification preceded the timed rounds.
+
+The prover used the parallel release build at `ghost` revision `569709e0ca6d`.
+The following times, proof sizes and process memory peaks are measured.
+The first batch time excludes its key. Root and shrink times include their
+respective keys. Each memory reading is the process high-water mark
+(`VmHWM`) through that stage. The shrink did not increase the recorded peak.
+Its own separate peak is unknown.
+
+| Stage | Time | Proof bytes before padding | Peak so far |
+| --- | ---: | ---: | ---: |
+| Batch key | 44.1 s | — | 7.82 GiB |
+| First batch of 8 reveals | 465.2 s | 1,949,271 | 49.04 GiB |
+| Root over 29 chained batches | 833.0 s | 2,006,415 | 73.19 GiB |
+| Shrink of that root | 114.8 s | 1,113,072 | 73.19 GiB |
+
+The measured layers test took 13,209.50 s in total. It reused the same
+eight synthetic reveal proofs in each batch, with the running digest carried
+forward. The linked test at `ghost-node` revision `d7817d791bc5` checked the
+production bundle key and verified the same padded proof (1,638,400 bytes)
+and 232 ordered inputs four times per round. This measures warm verification.
+It leaves open the cost of four distinct proofs, processing a whole block,
+sustained transaction throughput and the time a user waits for a reveal.
+
+To repeat, set `GHOST_ROOT_PROOF_OUT` to an empty directory for the
+`layers_bench` run in the proofs repository. Build the linked verifier with
+`go run build/ci.go ghostverifier` and point `GHOST_ROOT_PROOF_DIR` at the
+same files. With cgo and the built library on the linker search path, run
+`go test -count=1 -v -tags ghostproofs -run '^TestLinkedRootVerifierTiming$' ./core/ghostpriv`.
 
 ## Accounting
 
