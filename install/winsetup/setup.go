@@ -69,8 +69,6 @@ const (
 	// count as started.
 	startCheck = 5 * time.Second
 
-	installLine = "irm https://get.specter.cash/win | iex"
-
 	// minerThreadsVar is the environment variable geth reads as
 	// --miner.threads. The Run key starts the node with its config and --mine
 	// only, so the number of cores it mines on is this variable of the user's
@@ -846,7 +844,7 @@ func (s *setup) install() error {
 	stop := winsvc.JoinCommandLine(s.gethPath(), "service", "stop", "--home", s.home)
 	s.say("the node is installed in %s, running, syncing and mining", s.home)
 	s.say("your mining address: %s", address)
-	s.say("mining on %s; to change that, run the install line again with GHOST_MINE_THREADS set to the number of cores, such as: $env:GHOST_MINE_THREADS='2'; %s", s.threadsSummary(threads), installLine)
+	s.say("mining on %s. To change the number of cores, set GHOST_MINE_THREADS and rerun the independently verified setup program.", s.threadsSummary(threads))
 	s.say("check its status with: %s", status)
 	s.say("follow its log with: Get-Content -Wait %s", winsvc.QuoteArg(svc.LogPath()))
 	s.say("the Ghost web apps reach it at http://127.0.0.1:%d", s.httpPort)
@@ -984,7 +982,7 @@ func (s *setup) initialise(rel *release) error {
 // check at most once a day.
 func (s *setup) update(daily bool) error {
 	if !isFile(s.gethPath()) || !isFile(s.configPath()) {
-		return fmt.Errorf("there is no Ghost node installed in %s to update; install one with: %s", s.home, installLine)
+		return fmt.Errorf("there is no Ghost node installed in %s to update. Use an independently verified setup program for first installation", s.home)
 	}
 	if daily {
 		if s.checkedRecently() {
