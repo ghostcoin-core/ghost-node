@@ -329,11 +329,7 @@ func (evm *EVM) actionOf(self common.Address, input []byte) (*ActionContext, err
 
 // remainingWord returns the remaining of the slot of marker as a word.
 func (evm *EVM) remainingWord(marker common.Hash) []byte {
-	slot, ok := ghostpriv.ReadEscrowSlot(evm.StateDB, marker)
-	if !ok {
-		return make([]byte, 32)
-	}
-	return amountWordOf(slot.Remaining)
+	return amountWordOf(ghostpriv.ReadEscrowRemaining(evm.StateDB, marker))
 }
 
 // EscrowSlotWords returns the fifteen 32-byte words slot() returns for a

@@ -8,7 +8,7 @@ export CGO_ENABLED=1
 unset GHOST_REAL_PROOF_REQUEST GHOST_ROOT_FIXTURE_REQUEST GHOST_WRITE_ROOT_FIXTURES
 unset GHOST_ROOT_FIXTURE_DIR GHOST_ORDINARY_FIXTURE_DIR GHOST_ALTERNATIVE_RELEASE
 unset GHOST_REGISTERED_REQUEST GHOST_REGISTERED_PROOF GHOST_RELEASE_BUNDLE
-unset GHOST_ROOT_PROOF_DIR
+unset GHOST_ROOT_PROOF_DIR GHOST_GUARD_CASES
 cargo_args=(--release --locked --manifest-path ghostverifier/Cargo.toml)
 target=${CARGO_TARGET_DIR:-"$PWD/build/cache/ghostverifier"}
 case "$target" in
@@ -96,6 +96,17 @@ case "${1:-}" in
         rust_cases know_preimage 7
         rust_cases policy_reveal 5
         ;;
+    returns)
+        link_verifier
+        export GHOST_GUARD_CASES="$work"
+        go_cases ghostrelease ./core/ghostpriv TestGuardReturnInputs
+        for item in original reserved; do
+            cargo run "${cargo_args[@]}" --target-dir "$target" --example actionfixture -- \
+                "$work/$item.req" "$work/$item.bin"
+            gzip -n -9 -c "$work/$item.bin" > "$work/$item.bin.gz"
+        done
+        python3 build/return-budget.py
+        ;;
     holding)
         # Keep the test prover out of every archive the node links.
         link_verifier
@@ -111,7 +122,7 @@ case "${1:-}" in
         GHOST_ALTERNATIVE_RELEASE="$work/release" go_cases ghostproofs ./core/txpool/ghostpool TestRealProofDataAlternatives TestRealProofDataInclusion
         ;;
     *)
-        echo "usage: $0 roots|statements|holding|registered|bundle" >&2
+        echo "usage: $0 roots|statements|holding|registered|bundle|returns" >&2
         exit 2
         ;;
 esac

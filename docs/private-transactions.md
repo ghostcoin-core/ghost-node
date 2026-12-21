@@ -327,19 +327,66 @@ the forfeited value.
 
 ### Recommit execution budget
 
-The current network charges 31,000 gas for the escrow native. It also
-appends a coin and can emit three logs with five topics and 532 bytes of
-data on closure. The ordinary commit execution allowance is 200,000 gas.
-For comparison, reserving both allowances and 7,256 gas for those logs
-would cost 238,256 per call. No block height activates that estimate.
+A return to the hidden set uses the same append, total-in update and
+commit receipt as an ordinary deposit. A completed return also changes
+the slot and total escrow and adds two events. The running schedule
+charges 31,000 gas for the native. No replacement is active.
 
-`TestEscrowAppendWork` exercises 150 independent closing transitions at
-the ordinary append allowance. It checks state access counts, log sizes,
-the resulting state root and the slots after reopening the trie. It omits
-transaction execution, proof verification, networking and disk latency.
-`TestGuardCancelBudget` checks that the compiled policy forwards enough
-gas for the estimate within the existing action budget. Changing the actual
-charge requires a coordinated consensus upgrade and replay checks.
+The following comparison uses the ordinary execution allowance for the
+shared work. It prices each populated word read and changed once at
+5,000, including the first read, with no credit for clearing it. Count
+other reads separately. The 428 bytes are the commitment input, salt and
+note. The comparison retains that byte charge even for an outer
+transaction that pays for its own calldata.
+
+| Work | Partial | Complete |
+|---|---:|---:|
+| Append, total in and deposit log | 200,000 | 200,000 |
+| Changed slot and escrow total words | 3 × 5,000 | 8 × 5,000 |
+| Other first reads | 6 × 2,100 | 1 × 2,100 |
+| Call and second read of the remaining amount | 2 × 100 | 2 × 100 |
+| Input | 428 × 16 | 428 × 16 |
+| Extra logs with two topics and 32 data bytes each | 1 × 1,381 | 2 × 1,381 |
+| Total | 236,029 | 251,910 |
+
+This is a comparison against the existing VM prices. It assumes a
+previously opened, funded slot with a nonzero opening timestamp. An
+unused metadata word that stays zero needs a read only. The table does
+not establish a physical upper bound on disk latency or account for a
+different storage layout. The two extra events plus the common commit
+receipt give three logs with five topics and 532 data bytes at closure.
+
+`bash build/check-verifier-fixtures.sh returns` compares the running
+schedule with two temporary Go test overlays. Neither enters a node
+build. Each imports signed blocks with complete and partial returns,
+deposits, transfers, a mixture, and that mixture with a Guard cancellation
+and a real action proof. All use the same funded parent, the maximum
+block gas limit and at least 99% of that gas. The test commits the trie,
+reopens the database and checks balances, slots, receipts and logs.
+It reports import and trie commit time, allocation, logical writes and
+encoded sizes. These samples exclude production consensus, network
+latency, initial funding, background compaction and long-run state growth.
+
+| Native gas | Action call | Total action gas | Guard gas left |
+|---:|---:|---:|---:|
+| 31,000 | 250,000 | 23,311,536 | 215,322 |
+| 238,256 | 250,000 | 23,311,536 | 8,066 |
+| 253,000 | 265,000 | 23,326,536 | 8,322 |
+
+The earlier estimate of 238,256 combined the current price, append
+allowance and all three logs. It fits the existing Guard path but falls
+short of the closing comparison. The last row covers that comparison.
+It exceeds the 242,489 that Guard can forward under its present limit,
+so the test increases both the call allowance and total action gas.
+
+The last row also changes the minimum debit at the same base fee. A
+proof binding a smaller debit can be refused. The test imports the
+unchanged authorization at a lower base fee before expiry. Neither
+that price drop nor renewed authorization is guaranteed. Existing
+custom policies may also have fixed call budgets. Any coordinated
+upgrade must preserve historical execution, account for outstanding
+slots, policies and authorizations, and verify the new schedule on the
+target hardware and chain before activation. No activation is specified.
 
 ## Private bundle
 

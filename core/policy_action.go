@@ -89,10 +89,7 @@ func ApplyPolicyAction(config ctypes.ChainConfigurator, chain ChainContext, gp *
 		gp.AddGas(gas)
 		return nil, err
 	}
-	remaining := new(uint256.Int)
-	if after, ok := ghostpriv.ReadEscrowSlot(statedb, a.Marker); ok {
-		remaining = after.Remaining
-	}
+	remaining := ghostpriv.ReadEscrowRemaining(statedb, a.Marker)
 
 	// The policy call, from ACTION_CALLER with ACTION_CALL_GAS.
 	var (
