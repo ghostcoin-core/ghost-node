@@ -1818,7 +1818,7 @@ activate_release() {
 		say "the node is installed in $base, running, syncing and mining"
 	fi
 	say "mining to: $address"
-	say "mining on $(threads_summary); to change that, run the install line again with GHOST_MINE_THREADS set to the number of cores, such as: GHOST_MINE_THREADS=2 sh ./checked.sh"
+	say "mining on $(threads_summary); to change that, rerun the verified installer with GHOST_MINE_THREADS set to the number of cores, such as: GHOST_MINE_THREADS=2 sh ./checked.sh"
 	say "check its status with: $status_hint"
 	say "follow its log with: $log_hint"
 	say "ask it for the chain head with: $geth attach --exec eth.blockNumber $data/geth.ipc"

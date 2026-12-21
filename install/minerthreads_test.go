@@ -118,7 +118,10 @@ func TestMinerThreadsDefaultIsHalfTheCores(t *testing.T) {
 				t.Fatalf("install.sh failed: %v", err)
 			}
 			checkMinesOn(t, env, tt.want)
-			for _, want := range []string{tt.summary, "run the install line again with GHOST_MINE_THREADS", "| GHOST_MINE_THREADS=2 sh\n"} {
+			if strings.Contains(out, "| GHOST_MINE_THREADS=") {
+				t.Fatal("the installer suggested running an unchecked download")
+			}
+			for _, want := range []string{tt.summary, "rerun the verified installer with GHOST_MINE_THREADS", "GHOST_MINE_THREADS=2 sh ./checked.sh\n"} {
 				if !strings.Contains(out, want) {
 					t.Fatalf("the installer did not say %q", want)
 				}
