@@ -435,7 +435,11 @@ func (d *realData) requireSpend(number uint64, tx *types.Transaction, r *ghostpr
 	if len(rs) != 1 || rs[0].Status != types.ReceiptStatusSuccessful || len(rs[0].Logs) != 1 {
 		t.Fatalf("block %d receipts: %+v", number, rs)
 	}
-	l := rs[0].Logs[0]
+	proved := ghostprivtest.ReceiptAt(t, block, rs, 0)
+	if len(proved.Logs) != 1 {
+		t.Fatal("expected one included decision")
+	}
+	l := proved.Logs[0]
 	if l.Address != ghosttree.TreeAccount(ghosttree.Data) || len(l.Topics) != 2 || l.Topics[0] != ghosttree.K(ghostpriv.TagDataRevealReceipt) || l.Topics[1] != r.Marker {
 		t.Errorf("block %d log: address %x topics %x", number, l.Address, l.Topics)
 	}
@@ -486,6 +490,7 @@ func TestRealProofDataAlternatives(t *testing.T) {
 		t.Fatal("expected a competing release of the held item")
 	}
 	var parent common.Hash
+	var prior *types.Header
 	for _, tc := range []struct {
 		winner, loser *ghostpriv.DataReveal
 		purpose       byte
@@ -501,6 +506,21 @@ func TestRealProofDataAlternatives(t *testing.T) {
 		tx := d.dataTx(tc.winner)
 		d.chain, d.blocks = chain, d.makeBlocks([]*types.Transaction{d.dataTx(d.reveal)}, []*types.Transaction{tx})
 		d.insert(1)
+		parentBlock := chain.GetBlockByNumber(1)
+		deposits := chain.GetReceiptsByHash(parentBlock.Hash())
+		if len(deposits) != 2 {
+			t.Fatal("expected the two signed deposits")
+		}
+		salts := [][]byte{d.saltA, d.saltB}
+		for i, fingerprint := range []common.Hash{d.fA, d.fB} {
+			receipt := ghostprivtest.ReceiptAt(t, parentBlock, deposits, i)
+			records, err := ghostpriv.HistoryRecords(types.Receipts{receipt})
+			if err != nil || len(records) != 1 || records[0].Kind != ghosttree.Data ||
+				records[0].Position != uint32(i) || records[0].Salt == nil || !bytes.Equal(records[0].Salt[:], salts[i]) ||
+				records[0].Leaf != ghostpriv.DataCommitmentVersion(ghostpriv.SaltedCommitVersion, fingerprint) {
+				t.Fatalf("signed deposit mismatch at %d (%v)", i, err)
+			}
+		}
 		d.insert(2)
 		previous := d.header(2)
 		if parent != (common.Hash{}) && parent != previous.Hash() {
@@ -526,6 +546,13 @@ func TestRealProofDataAlternatives(t *testing.T) {
 		d.insert(3)
 		d.requireSpend(3, tx, tc.winner, tc.purpose)
 		current := d.header(3)
+		// A marker query alone cannot tell the two decisions apart.
+		// The two outcomes must still commit to distinct receipts.
+		if prior != nil && (prior.Root != current.Root || *prior.DataMarkerRoot != *current.DataMarkerRoot ||
+			prior.TxHash == current.TxHash || prior.ReceiptHash == current.ReceiptHash) {
+			t.Fatal("the two decisions must share the spent state and differ in the transaction and receipt roots")
+		}
+		prior = current
 		if *current.DataMarkerRoot != d.markersAfter || ghosttree.VerifyMarkerAbsence(*current.DataMarkerRoot, release.Marker, witness) {
 			t.Fatal("the selected branch retained the old absence witness")
 		}
