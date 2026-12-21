@@ -44,6 +44,20 @@ process. An automatic update refuses to enroll a missing authority.
 For seeds, provision the local checker and public key as described in
 [the seed guide](../install/seed/README.md).
 
+## Who builds
+
+GitHub Actions builds the tagged commit and the dashboard revision in
+`build/dashboard-commit`. Rebuild the candidate on an independent machine
+and compare its contents with the tagged build before approving it.
+
+## Who signs
+
+The offline custodian approves the exact installer. The release workflow
+signs the files with the online Ed25519 key corresponding to
+[the release public key](../install/release-key.pub). Keep the online key
+in the protected `release` environment. Require two-factor authentication
+for organization members and an independent reviewer for publication.
+
 ## How a release is cut
 
 1. Review the change and checks on the merged commit. Tag it
@@ -125,6 +139,16 @@ If the offline authority is lost or suspected compromised, stop automatic
 updates. Authenticate a replacement authority and checker out of band and
 re-enroll each host. No downloaded installer may silently replace that root.
 
-Release signatures authenticate software distribution. Network participants
+## How operators are told
+
+Publish a GitHub security advisory and release notes identifying affected
+versions, the replacement build, its expiration and any consensus changes.
+Link both from the [protocol repository](https://github.com/ghostcoin-core/ghost).
+Include manual enrollment instructions for legacy nodes and recovery
+instructions for hosts where the update fails. Check adoption independently.
+
+## Release signing is not chain authority
+
+Release signing is not chain authority. Network participants
 choose the consensus rules they run. Automatic updates can be disabled at
 installation with `GHOST_NO_UPDATE=1`.

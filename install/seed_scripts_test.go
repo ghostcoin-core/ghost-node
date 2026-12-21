@@ -37,6 +37,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -482,6 +483,7 @@ if [ "${1:-}" = "attach" ]; then
 	blk=$(cat "$udir/block")
 	ts=$(cat "$udir/timestamp")
 	peers=$(cat "$udir/peers")
+	if [ -f "$SIM_DIR/offline" ]; then peers=0; fi
 	if [ "$exec_expr" = "eth.getBlock(0).hash" ]; then
 		printf '"%%s"\n' "$gen"
 	elif [[ "$exec_expr" == *"admin.peers.length"* ]]; then
@@ -611,6 +613,15 @@ restart)
 				echo 0 >"$SIM_DIR/$u/block"
 				date +%%s >"$SIM_DIR/$u/timestamp"
 				echo 0 >"$SIM_DIR/$u/peers"
+			fi
+			;;
+		fail_first)
+			if [ "$u" = "ghost-seed@1" ]; then exit 1; fi
+			;;
+		late_crash)
+			if [ "$u" = "ghost-seed@2" ]; then
+				echo 0 >"$SIM_DIR/ghost-seed@1/active"
+				echo 3 >"$SIM_DIR/ghost-seed@1/restarts"
 			fi
 			;;
 		crash_ipc)
@@ -788,13 +799,31 @@ func TestSeedUpdateRollbackOnUnexpectedResetWithoutFlag(t *testing.T) {
 		t.Fatalf("expected chaindata.old-* to be restored, still found: %v", oldMatches)
 	}
 
-	// Verify RELEASE state file was not overwritten with the failed release.
-	stateBytes, err := os.ReadFile(h.stateFile)
-	if err != nil {
-		t.Fatal(err)
+	requireRetainedApproval(t, h)
+}
+
+func pendingUnits(h *seedHarness) string {
+	var ids []string
+	for _, unit := range h.units {
+		info, err := os.Stat(filepath.Join(h.unitDatadir(unit), "geth", "chaindata"))
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		stat := info.Sys().(*syscall.Stat_t)
+		ids = append(ids, fmt.Sprintf("%d:%d", stat.Dev, stat.Ino))
 	}
-	if strings.TrimSpace(string(stateBytes)) != "v0.1.0" {
-		t.Fatalf("RELEASE = %q, want v0.1.0", strings.TrimSpace(string(stateBytes)))
+	return " pending " + strings.Join(h.units, ".service,") + ".service " + strings.Join(ids, ",") + "\n"
+}
+
+func requireRetainedApproval(t *testing.T, h *seedHarness) {
+	t.Helper()
+	binary := []byte(h.makeFakeGethScript(h.newCommit, "NEW_GETH"))
+	want := "v0.2.0 " + seedSHA256Hex(h.releaseFile["install.sh"]) + " " + seedSHA256Hex(binary) + pendingUnits(h)
+	if got := readFile(t, h.stateFile); got != want {
+		t.Fatalf("approval after recovery = %q, want %q", got, want)
+	}
+	if out, code := h.runUpdater("--check"); code != 3 {
+		t.Fatalf("restored binary reported current: %d %s", code, out)
 	}
 }
 
@@ -836,12 +865,149 @@ func TestSeedUpdateRollbackOnCrashOrIPCFailure(t *testing.T) {
 		}
 	}
 
-	stateBytes, err := os.ReadFile(h.stateFile)
-	if err != nil {
+	requireRetainedApproval(t, h)
+	// The approval and the executable now differ, as after interruption
+	// between their two atomic renames. A second failure must not lower
+	// the approval to the backup version.
+	if out, code := h.runUpdater(); code == 0 || !strings.Contains(out, "rolling back to previous geth") {
+		t.Fatalf("retry failed to restore executable: %d %s", code, out)
+	}
+	requireRetainedApproval(t, h)
+	if readFile(t, h.gethPath) != string(gethBytes) {
+		t.Fatal("second rollback lost the verified executable")
+	}
+}
+
+func TestSeedStaleUnitFailureKeepsConfirmedRelease(t *testing.T) {
+	h := newSeedHarness(t, []string{"ghost-seed@1", "ghost-seed@2"}, "v0.2.0", "2000")
+	h.writeFile(h.stateFile, []byte("v0.1.0\n"), 0644)
+	if out, code := h.runUpdater(); code != 0 {
+		t.Fatalf("first activation: %d %s", code, out)
+	}
+	before, approval := readFile(t, h.gethPath), readFile(t, h.stateFile)
+	if strings.Contains(approval, "pending") || !strings.Contains(before, "NEW_GETH") {
+		t.Fatal("release was not confirmed")
+	}
+	exe := filepath.Join(h.procDir, "1000", "exe")
+	if err := os.Remove(exe); err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(string(stateBytes)) != "v0.1.0" {
-		t.Fatalf("RELEASE = %q, want v0.1.0", strings.TrimSpace(string(stateBytes)))
+	if err := os.Symlink(h.gethPath+" (deleted)", exe); err != nil {
+		t.Fatal(err)
+	}
+	h.writeFile(filepath.Join(h.simDir, "scenario"), []byte("fail_first\n"), 0644)
+	out, code := h.runUpdater()
+	if code == 0 || !strings.Contains(out, "Keeping confirmed") || readFile(t, h.gethPath) != before || readFile(t, h.stateFile) != approval {
+		t.Fatalf("restart disturbed a confirmed release: %d %s", code, out)
+	}
+	if err := os.Remove(exe); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(h.gethPath+" (deleted)", exe); err != nil {
+		t.Fatal(err)
+	}
+	h.writeFile(filepath.Join(h.simDir, "scenario"), []byte("unexpected_reset\n"), 0644)
+	out, code = h.runUpdater()
+	if code == 0 || !strings.Contains(out, "restoring pre-reset chaindata") || readFile(t, h.gethPath) != before || readFile(t, h.stateFile) != approval {
+		t.Fatalf("unexpected reset disturbed a confirmed release: %d %s", code, out)
+	}
+	marker := filepath.Join(h.dataDir, "seed1", "geth", "chaindata", "OLD_CHAIN_MARKER")
+	if strings.TrimSpace(readFile(t, marker)) != "old-chain-ghost-seed@1" || strings.TrimSpace(readFile(t, filepath.Join(h.simDir, "ghost-seed@1", "active"))) != "0" {
+		t.Fatal("failed stale unit did not stop with its original data")
+	}
+}
+
+func TestSeedActivationRechecksPreviouslyRestartedUnits(t *testing.T) {
+	h := newSeedHarness(t, []string{"ghost-seed@1", "ghost-seed@2"}, "v0.2.0", "2000")
+	h.writeFile(h.stateFile, []byte("v0.1.0\n"), 0644)
+	h.writeFile(filepath.Join(h.simDir, "scenario"), []byte("late_crash\n"), 0644)
+	before := readFile(t, h.gethPath)
+	out, code := h.runUpdater()
+	if code == 0 || !strings.Contains(out, "activation health check failed") || !strings.Contains(out, "recovery health check passed") || readFile(t, h.gethPath) != before {
+		t.Fatalf("previously restarted unit failed unattended: %d %s", code, out)
+	}
+	requireRetainedApproval(t, h)
+}
+
+func TestSeedInterruptedActivationKeepsWorkingBackup(t *testing.T) {
+	h := newSeedHarness(t, []string{"ghost-seed@1", "ghost-seed@2"}, "v0.3.0", "3000")
+	backup := filepath.Join(h.binDir, "geth.previous")
+	good := []byte(readFile(t, h.gethPath))
+	oldReceipt := []byte("v0.1.0\n")
+	h.writeFile(backup, good, 0755)
+	h.writeFile(h.stateFile+".previous", oldReceipt, 0644)
+	hashes := fmt.Sprintf("%s  %s\n%s  %s.previous\n", seedSHA256Hex(good), backup, seedSHA256Hex(oldReceipt), h.stateFile)
+	h.writeFile(h.stateFile+".previous.sha256", []byte(seedSHA256Hex([]byte(hashes))+"\n"), 0644)
+	unconfirmed := []byte(h.makeFakeGethScript(h.oldCommit, "UNCONFIRMED"))
+	h.writeFile(h.gethPath, unconfirmed, 0755)
+	h.writeFile(h.stateFile, []byte("v0.2.0 "+strings.Repeat("1", 64)+" "+seedSHA256Hex(unconfirmed)+pendingUnits(h)), 0644)
+	// Simulate interruption between the data rename and failure handling.
+	// Other dated directories are retained and must not be selected by age.
+	chain := filepath.Join(h.unitDatadir("ghost-seed@2"), "geth", "chaindata")
+	if err := os.Rename(chain, chain+".old-20260101"); err != nil {
+		t.Fatal(err)
+	}
+	h.writeFile(filepath.Join(chain+".old-20260301", "unrelated"), []byte("saved"), 0644)
+	h.writeFile(filepath.Join(chain, "new-data"), []byte("latest"), 0644)
+	pending := readFile(t, h.stateFile)
+	if out, code := h.runUpdater(); code == 0 || !strings.Contains(out, "interrupted activation moved chain data") || readFile(t, h.stateFile) != pending || readFile(t, h.gethPath) != string(good) {
+		t.Fatalf("interrupted data recovery: %d %s", code, out)
+	}
+	if strings.TrimSpace(readFile(t, filepath.Join(chain, "OLD_CHAIN_MARKER"))) != "old-chain-ghost-seed@2" || readFile(t, filepath.Join(chain+".old-20260301", "unrelated")) != "saved" {
+		t.Fatal("recovery chose the wrong chain")
+	}
+	h.writeFile(h.gethPath, unconfirmed, 0755)
+	h.writeFile(filepath.Join(h.simDir, "scenario"), []byte("fail_first\n"), 0644)
+	out, code := h.runUpdater()
+	if !strings.Contains(out, "recovery health check passed") || !strings.Contains(readFile(t, filepath.Join(h.simDir, "actions.log")), "start ghost-seed@2.service") {
+		t.Fatalf("failed to recover the rest of the interrupted rollout: %s", out)
+	}
+	pending = readFile(t, h.stateFile)
+	// Recovery was interrupted just after restoring the directories.
+	// Starting the old group must not depend on any network request.
+	for _, phase := range []string{"activating", "recovering"} {
+		h.writeFile(h.stateFile, []byte(strings.Replace(pending, " pending ", " "+phase+" ", 1)), 0644)
+		h.writeFile(filepath.Join(h.simDir, "ghost-seed@2", "active"), []byte("0\n"), 0644)
+		h.writeFile(filepath.Join(h.mockBin, "curl"), []byte("#!/bin/bash\ntouch \"$SIM_DIR/network-used\"\nexit 1\n"), 0755)
+		if out, code := h.runUpdater(); code == 0 || !strings.Contains(out, "recovery health check passed") || readFile(t, h.stateFile) != pending || readFile(t, h.gethPath) != string(good) {
+			t.Fatalf("failed to resume local %s: %d %s", phase, code, out)
+		}
+		if _, err := os.Stat(filepath.Join(h.simDir, "network-used")); !os.IsNotExist(err) {
+			t.Fatalf("%s used network during recovery", phase)
+		}
+		if err := os.Remove(filepath.Join(h.mockBin, "curl")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A peer outage on the old build must not lock out a newer release.
+	h.writeFile(h.stateFile, []byte(strings.Replace(pending, " pending ", " recovering ", 1)), 0644)
+	h.writeFile(filepath.Join(h.simDir, "offline"), []byte("yes"), 0644)
+	if out, code := h.runUpdater(); code == 0 || !strings.Contains(out, "approved upgrade can be retried") || readFile(t, h.stateFile) != pending {
+		t.Fatalf("network outage trapped recovery: %d %s", code, out)
+	}
+	if err := os.Remove(filepath.Join(h.simDir, "offline")); err != nil {
+		t.Fatal(err)
+	}
+	// An inactive, disabled unit drops out of the current inventory.
+	// The original group must still be required on the next attempt.
+	allUnits := h.units
+	h.units = h.units[:1]
+	h.writeFile(filepath.Join(h.mockBin, "systemctl"), []byte(h.makeFakeSystemctlScript()), 0755)
+	before := readFile(t, h.stateFile)
+	if out, code := h.runUpdater(); code == 0 || !strings.Contains(out, "restore the pending unit group") || readFile(t, h.stateFile) != before || readFile(t, h.gethPath) != string(good) {
+		t.Fatalf("shrinking the rollout group changed the approved state: %d %s", code, out)
+	}
+	h.units = allUnits
+	h.writeFile(filepath.Join(h.mockBin, "systemctl"), []byte(h.makeFakeSystemctlScript()), 0755)
+	if code == 0 || !strings.Contains(out, "rolling back to previous geth") || readFile(t, h.gethPath) != string(good) || readFile(t, backup) != string(good) {
+		t.Fatalf("restored unconfirmed executable: %d %s", code, out)
+	}
+	if !strings.HasPrefix(readFile(t, h.stateFile), "v0.3.0 ") || !strings.HasSuffix(readFile(t, h.stateFile), pendingUnits(h)) {
+		t.Fatal("failed activation lost the higher minimum")
+	}
+	h.writeFile(filepath.Join(h.simDir, "scenario"), []byte("normal\n"), 0644)
+	if out, code := h.runUpdater(); code != 0 || strings.Contains(readFile(t, h.stateFile), "pending") {
+		t.Fatalf("retry failed to confirm the approved build: %d %s", code, out)
 	}
 }
 

@@ -30,7 +30,7 @@
 #     run, the updater refuses the reset and rolls back cleanly, instructing the
 #     operator to re-run with --allow-reset for an intentional reset.
 #   * With --allow-reset, seeds (ghost-seed@*) are restarted before the miner
-#     (ghost-miner), and verify_reset_cluster verifies every active unit is on
+#     (ghost-miner), and verify_cluster verifies every active unit is on
 #     the new geth and new genesis with >= 1 peer, and (when ghost-miner is
 #     active) advances to block >= 1 with a fresh head timestamp.
 #   * On rollback, affected units are stopped, any newly created failed
@@ -155,14 +155,14 @@ commit_of() {
 units() {
 	local seeds miner u
 	seeds=$(systemctl list-units --plain --no-legend --all 'ghost-seed@*.service' |
-		awk '{print $1}' | sort -u)
+		awk '{print $1}' | sort -u) || return 1
 	for u in $seeds; do
 		if systemctl is-enabled --quiet "$u" 2>/dev/null || systemctl is-active --quiet "$u"; then
 			printf '%s\n' "$u"
 		fi
 	done
 	miner=$(systemctl list-units --plain --no-legend --all 'ghost-miner.service' |
-		awk '{print $1}' | sort -u)
+		awk '{print $1}' | sort -u) || return 1
 	for u in $miner; do
 		if systemctl is-enabled --quiet "$u" 2>/dev/null || systemctl is-active --quiet "$u"; then
 			printf '%s\n' "$u"
@@ -200,6 +200,30 @@ node_info() {
 	timeout "$CMD_TIMEOUT" "$GETH" attach --exec \
 		'var g = eth.getBlock(0); var b = eth.getBlock("latest"); g.hash + " " + b.number + " " + b.timestamp + " " + admin.peers.length' \
 		"$1" 2>/dev/null </dev/null | tr -d '"'
+}
+
+# The node renames chaindata to a sibling on a test network reset.
+# A directory keeps its device and inode across that rename. Record those
+# two numbers rather than guessing which dated sibling is the original.
+data_identity() {
+	if [ -L "$1" ]; then return 1; fi
+	if [ ! -e "$1" ]; then printf '%s\n' '-'; return; fi
+	[ -d "$1" ] && stat -c '%d:%i' -- "$1"
+}
+
+moved_data() {
+	local dir="$1/geth/chaindata" wanted="$2" path current
+	[ "$wanted" != - ] || return 0
+	current=$(data_identity "$dir") || return 1
+	[ "$current" != "$wanted" ] || return 0
+	for path in "$dir".old-*; do
+		if [ ! -d "$path" ] || [ -L "$path" ]; then continue; fi
+		if [ "$(data_identity "$path")" = "$wanted" ]; then
+			printf '%s\n' "$path"
+			return 0
+		fi
+	done
+	return 1
 }
 
 # list_chaindata_old DATADIR prints sorted chaindata.old-* paths under DATADIR/geth.
@@ -290,14 +314,12 @@ wait_back() {
 	return 1
 }
 
-# verify_reset_cluster NEW_GENESIS waits after all nodes have been restarted
-# onto NEW_GENESIS for every unit to be active on $GETH and NEW_GENESIS with
-# >= 1 peer, and (when ghost-miner is active) for the new chain to advance past
-# genesis (block >= 1 on every node, fresh head timestamp).
-verify_reset_cluster() {
-	local target_gen="$1"
-	local all_units has_miner=0 u pid ipc gen blk ts peers cur_restarts
-	all_units=$(units)
+# Check the entire planned group after restart. No unit may disappear from
+# verification by becoming inactive after an earlier successful check.
+verify_cluster() {
+	local phase="$1" all_units="$2" target_gen="$3"
+	local has_miner=0 u pid ipc gen blk ts peers cur_restarts
+	[ -n "$all_units" ] || return 1
 	for u in $all_units; do
 		[ "$u" = ghost-miner.service ] && has_miner=1
 	done
@@ -311,7 +333,7 @@ verify_reset_cluster() {
 		for u in $all_units; do
 			cur_restarts=$(systemctl show -p NRestarts --value "$u" 2>/dev/null || echo 0)
 			if is_num "$cur_restarts" && [ "$cur_restarts" -ge 3 ]; then
-				log "$u crash-looped ($cur_restarts restarts) during genesis-reset verification"
+				log "$u crash-looped ($cur_restarts restarts) during $phase verification"
 				return 1
 			fi
 			if ! systemctl is-active --quiet "$u"; then
@@ -333,6 +355,7 @@ verify_reset_cluster() {
 				status_line+="$u=no-ipc "
 				continue
 			fi
+			if [ -z "$target_gen" ]; then target_gen="$gen"; fi
 			status_line+="$u(blk=$blk,peers=$peers) "
 			if [ "$gen" != "$target_gen" ] || [ "$peers" -lt 1 ]; then
 				all_ok=0
@@ -354,12 +377,12 @@ verify_reset_cluster() {
 			fi
 		fi
 		if [ "$all_ok" = 1 ]; then
-			log "genesis-reset health check passed on $target_gen (attempt $iter): ${status_line% }"
+			log "$phase health check passed on $target_gen (attempt $iter): ${status_line% }"
 			return 0
 		fi
 		sleep "$RESET_WAIT_INTERVAL"
 	done
-	log "genesis-reset health check timed out on $target_gen: ${status_line% }"
+	log "$phase health check timed out on $target_gen: ${status_line% }"
 	return 1
 }
 
@@ -414,6 +437,188 @@ main() {
 			refuse "openssl says the signature of $(basename "$1") does not match the release key"
 	}
 
+	local installed_commit installed_tag downgrade_reason=''
+	installed_commit=
+	local pending=0 phase="" recorded_units="" data_ids="" receipt installed_hash='' approved_hash='' recorded_binary='' actual_binary='' new_binary=''
+	receipt=$(cat "$STATE") || refuse "enroll the installed release before updating"
+	installed_tag=${receipt%% *}
+	parse_tag "$installed_tag" >/dev/null || refuse "invalid installed release"
+	if [ "$receipt" != "$installed_tag" ]; then
+		[[ "$receipt" =~ ^[^[:space:]]+\ ([0-9a-f]{64})\ ([0-9a-f]{64})(\ (pending|activating|recovering)\ ([^[:space:]]+)\ ([0-9:,-]+))?$ ]] ||
+			refuse "invalid installed approval"
+		installed_hash=${BASH_REMATCH[1]}
+		recorded_binary=${BASH_REMATCH[2]}
+		if [ -n "${BASH_REMATCH[3]:-}" ]; then
+			pending=1
+			phase="${BASH_REMATCH[4]}"
+			recorded_units="${BASH_REMATCH[5]}"
+			data_ids="${BASH_REMATCH[6]}"
+		fi
+		actual_binary=$(sha256sum "$GETH" | cut -d' ' -f1) || refuse "could not hash installed geth"
+	fi
+	if [ "$pending" = 0 ] && [ "$recorded_binary" = "$actual_binary" ]; then
+		installed_commit=$(commit_of "$GETH") || true
+	fi
+	local up_to_date=0
+	if [ "$pending" = 1 ] && [ "$check_only" = 1 ]; then
+		log "activation or recovery is still due for $installed_tag"
+		exit 3
+	fi
+
+	# The previous receipt and executable must match the pair saved
+	# before rollout. A mismatched live executable is never a backup.
+	backup_hash() {
+		sha256sum "$BIN/geth.previous" "$STATE.previous" | sha256sum | cut -d' ' -f1
+	}
+	verified_backup() {
+		local saved actual
+		[ -f "$BIN/geth.previous" ] && [ -f "$STATE.previous" ] && [ -f "$STATE.previous.sha256" ] || return 1
+		saved=$(cat "$STATE.previous.sha256") || return 1
+		actual=$(backup_hash) || return 1
+		[[ "$saved" =~ ^[0-9a-f]{64}$ && "$saved" = "$actual" ]]
+	}
+	local planned_units
+	planned_units=$(units) || refuse "could not enumerate installed units"
+	[ -n "$planned_units" ] || refuse "no units available to confirm activation"
+	# Compare the whole recorded group before a retry. Never restart
+	# a unit just because its name appears in a file on disk.
+	local group
+	group=$(printf '%s\n' "$planned_units" | paste -sd, -)
+	if [ "$pending" = 1 ] && [ "$recorded_units" != "$group" ]; then
+		refuse "restore the pending unit group before retrying: $recorded_units"
+	fi
+	local restarted=()
+	local -A moved_chaindata=()
+
+	local -A original_data=()
+	local -a ids=()
+	local unit base identity index=0
+	if [ "$pending" = 1 ]; then
+		IFS=, read -r -a ids <<<"$data_ids"
+	fi
+	for unit in $planned_units; do
+		base=$(datadir_of "$unit")
+		if [ "$pending" = 1 ]; then
+			identity="${ids[index]:-}"
+			[[ "$identity" =~ ^([0-9]+:[0-9]+|-)$ ]] || refuse "invalid pending data record"
+		else
+			identity=$(data_identity "$base/geth/chaindata") || refuse "cannot record $unit data"
+			ids+=("$identity")
+		fi
+		original_data["$unit"]=$identity
+		index=$((index + 1))
+	done
+	[ "$index" = "${#ids[@]}" ] || refuse "pending directory count changed"
+	data_ids=$(IFS=,; echo "${ids[*]}")
+
+	local approval="$installed_tag $installed_hash $recorded_binary"
+	save_phase() {
+		printf '%s %s %s %s\n' "$approval" "$1" "$group" "$data_ids" >"$STATE.new" || refuse "could not write approved release phase $1"
+		sync -f "$STATE.new" || refuse "could not flush $1"
+		mv -fT "$STATE.new" "$STATE" || refuse "could not record $1"
+		sync -f "$STATE" || refuse "could not persist $1"
+	}
+
+	rollback() {
+		local failed_unit="${1:-}"
+		local reason="${2:-did not come back healthy}"
+		if [ "$up_to_date" = 1 ]; then
+			log "$reason. Keeping confirmed $tag"
+		else
+			log "$reason; rolling back to previous geth"
+		fi
+		local to_restore=()
+		local r seen old_cd dd failed_ts failed_cd
+		for r in "${restarted[@]+"${restarted[@]}"}"; do
+			to_restore+=("$r")
+		done
+		if [ -n "$failed_unit" ]; then
+			seen=0
+			for r in "${to_restore[@]+"${to_restore[@]}"}"; do
+				[ "$r" = "$failed_unit" ] && seen=1
+			done
+			[ "$seen" = 0 ] && to_restore+=("$failed_unit")
+		fi
+		if [ "$up_to_date" = 1 ]; then
+			# Do not interrupt successful, unaffected restarts. Stop
+			# the failed unit and any unit whose data needs restoration.
+			to_restore=()
+			for r in $planned_units; do
+				if [ "$r" = "$failed_unit" ] || [ -n "${moved_chaindata[$r]:-}" ]; then
+					to_restore+=("$r")
+				fi
+			done
+		fi
+		# An earlier attempt may already have restarted any subset of
+		# the cluster. A failed retry must recover those processes too.
+		if [ "$pending" = 1 ]; then
+			to_restore=()
+			for r in $planned_units; do to_restore+=("$r"); done
+		fi
+		if [ "$up_to_date" = 1 ] || verified_backup; then
+			if [ "$up_to_date" = 0 ]; then save_phase recovering; fi
+			for r in "${to_restore[@]+"${to_restore[@]}"}"; do
+				systemctl stop "$r" || refuse "could not stop $r during recovery"
+			done
+			failed_ts=$(date -u +%Y%m%dT%H%M%SZ)
+			for r in "${to_restore[@]+"${to_restore[@]}"}"; do
+				old_cd="${moved_chaindata[$r]:-}"
+				dd=$(datadir_of "$r")
+				if [ "${original_data[$r]}" != - ]; then
+					old_cd=$(moved_data "$dd" "${original_data[$r]}") || refuse "cannot locate original data for $r"
+				fi
+				if [ -n "$old_cd" ] && [ -d "$old_cd" ]; then
+					if [ -e "$dd/geth/chaindata" ]; then
+						failed_cd="$dd/geth/chaindata.failed-$failed_ts"
+						while [ -e "$failed_cd" ]; do
+							failed_cd="${failed_cd}-1"
+						done
+						log "moving failed chaindata for $r aside to $failed_cd"
+						mv "$dd/geth/chaindata" "$failed_cd"
+					fi
+					log "restoring pre-reset chaindata for $r from $old_cd"
+					mv -T "$old_cd" "$dd/geth/chaindata"
+					sync -f "$dd/geth"
+				fi
+			done
+			if [ "$up_to_date" = 1 ]; then
+				refuse "inspect the failed service and restored data before restarting it"
+			fi
+			verified_backup || refuse "the backup changed during recovery"
+			cp -p "$BIN/geth.previous" "$BIN/geth.restore" || refuse "could not stage the previous executable"
+			sync -f "$BIN/geth.restore" || refuse "could not flush the previous executable"
+			mv -fT "$BIN/geth.restore" "$GETH" || refuse "could not restore the previous executable"
+			sync -f "$GETH" || refuse "could not persist the previous executable"
+			# Recovery restores availability. Keep the highest recorded
+			# approval and its exact digests even across repeated failures.
+			log "restored the previous executable, keeping the highest approval"
+			for r in "${to_restore[@]+"${to_restore[@]}"}"; do
+				systemctl start "$r" || log "warning: failed to start $r during recovery"
+			done
+			# The backup and data are back and all affected services
+			# have been started or reported failed. A network outage on
+			# the old release must not prevent a later signed upgrade.
+			save_phase pending
+			verify_cluster recovery "${to_restore[*]}" "" ||
+				refuse "the previous executable needs attention. An approved upgrade can be retried"
+		else
+			log "warning: no verified previous release. Manual recovery required"
+		fi
+		exit 1
+	}
+
+	if [ "$pending" = 1 ]; then
+		if [ "$phase" = recovering ] || [ "$phase" = activating ]; then
+			rollback "" "resuming local recovery after interruption"
+		fi
+		# An interrupted reset must finish restoring the original chain
+		# before this or a newer release gets another attempt.
+		for unit in $planned_units; do
+			base=$(datadir_of "$unit")
+			identity=$(moved_data "$base" "${original_data[$unit]}") || refuse "cannot locate original data for $unit"
+			[ -z "$identity" ] || rollback "" "interrupted activation moved chain data for $unit"
+		done
+	fi
 	# The newest release, from the latest-release redirect.
 	local loc tag=''
 	loc=$(curl "${curl_head_args[@]}" "$REPO/releases/latest" 2>/dev/null |
@@ -440,22 +645,6 @@ main() {
 		fi
 	fi
 
-	local installed_commit installed_tag downgrade_reason=''
-	installed_commit=
-	local receipt installed_hash='' approved_hash='' recorded_binary='' actual_binary='' new_binary=''
-	receipt=$(cat "$STATE") || refuse "enroll the installed release before updating"
-	installed_tag=${receipt%% *}
-	parse_tag "$installed_tag" >/dev/null || refuse "invalid installed release"
-	if [ "$receipt" != "$installed_tag" ]; then
-		[[ "$receipt" =~ ^[^[:space:]]+\ ([0-9a-f]{64})\ ([0-9a-f]{64})$ ]] ||
-			refuse "invalid installed approval"
-		installed_hash=${BASH_REMATCH[1]}
-		recorded_binary=${BASH_REMATCH[2]}
-		actual_binary=$(sha256sum "$GETH" | cut -d' ' -f1) || refuse "could not hash installed geth"
-	fi
-	if [ "$recorded_binary" = "$actual_binary" ]; then
-		installed_commit=$(commit_of "$GETH") || true
-	fi
 	log "latest release $tag (commit ${expected_commit:0:12}); installed geth commit ${installed_commit:-unknown} (${installed_tag:-no release recorded})"
 
 	if [ -n "$installed_tag" ]; then
@@ -464,7 +653,6 @@ main() {
 		fi
 	fi
 
-	local up_to_date=0
 	if [[ "$installed_tag" = "$tag" && -n "$installed_commit" && "$installed_commit" == "$expected_commit"* &&
 		"$recorded_binary" = "$actual_binary" ]]; then
 		up_to_date=1
@@ -479,18 +667,6 @@ main() {
 		exit 3
 	fi
 
-	# The previous receipt and executable must match the pair saved
-	# before rollout. A mismatched live executable is never a backup.
-	backup_hash() {
-		sha256sum "$BIN/geth.previous" "$STATE.previous" | sha256sum | cut -d' ' -f1
-	}
-	verified_backup() {
-		local saved actual
-		[ -f "$BIN/geth.previous" ] && [ -f "$STATE.previous" ] && [ -f "$STATE.previous.sha256" ] || return 1
-		saved=$(cat "$STATE.previous.sha256") || return 1
-		actual=$(backup_hash) || return 1
-		[[ "$saved" =~ ^[0-9a-f]{64}$ && "$saved" = "$actual" ]]
-	}
 	local dl="$REPO/releases/download/$tag"
 	if [ "$up_to_date" = 0 ]; then
 		local asset="ghost-node-$PLATFORM.tar.gz"
@@ -585,8 +761,8 @@ main() {
 		if [ "$tag" = "$installed_tag" ] && [ "$new_binary" != "$recorded_binary" ]; then
 			refuse "the approved executable differs from the recorded build"
 		fi
-		printf '%s %s %s\n' "$tag" "$approved_hash" "$new_binary" >"$STATE.new" || refuse "could not write approved release"
-		if [ "$recorded_binary" = "$actual_binary" ]; then
+		# An interrupted rollout never supplies the last working executable.
+		if [ "$pending" = 0 ] && [ "$recorded_binary" = "$actual_binary" ]; then
 			cp -p "$GETH" "$BIN/geth.previous.new"
 			if [ -n "$recorded_binary" ]; then
 				[ "$(sha256sum "$BIN/geth.previous.new" | cut -d' ' -f1)" = "$recorded_binary" ] ||
@@ -599,9 +775,9 @@ main() {
 		verified_backup || refuse "no verified previous executable and receipt for recovery"
 		# On Linux sync -f flushes the filesystem containing each path.
 		# The state and binary may live on different filesystems.
-		sync -f "$BIN/geth.new" "$STATE.new"
-		mv -fT "$STATE.new" "$STATE" || refuse "could not record approved release"
-		sync -f "$STATE"
+		sync -f "$BIN/geth.new" "$STATE.previous.sha256"
+		approval="$tag $approved_hash $new_binary"
+		save_phase activating
 		mv -fT "$BIN/geth.new" "$GETH" || refuse "could not install approved release. Retry this release"
 		sync -f "$GETH"
 		log "installed geth $new_commit"
@@ -609,74 +785,17 @@ main() {
 		log "geth is already $tag; restarting the nodes still running an older executable"
 	fi
 
-	local restarted=()
-	local -A moved_chaindata=()
-
-	rollback() {
-		local failed_unit="${1:-}"
-		local reason="${2:-did not come back healthy}"
-		log "$reason; rolling back to previous geth"
-		local to_restore=()
-		local r seen old_cd dd failed_ts failed_cd
-		for r in "${restarted[@]+"${restarted[@]}"}"; do
-			to_restore+=("$r")
-		done
-		if [ -n "$failed_unit" ]; then
-			seen=0
-			for r in "${to_restore[@]+"${to_restore[@]}"}"; do
-				[ "$r" = "$failed_unit" ] && seen=1
-			done
-			[ "$seen" = 0 ] && to_restore+=("$failed_unit")
-		fi
-		if verified_backup; then
-			for r in "${to_restore[@]+"${to_restore[@]}"}"; do
-				systemctl stop "$r" || true
-			done
-			failed_ts=$(date -u +%Y%m%dT%H%M%SZ)
-			for r in "${to_restore[@]+"${to_restore[@]}"}"; do
-				old_cd="${moved_chaindata[$r]:-}"
-				if [ -n "$old_cd" ] && [ -d "$old_cd" ]; then
-					dd=$(datadir_of "$r")
-					if [ -e "$dd/geth/chaindata" ]; then
-						failed_cd="$dd/geth/chaindata.failed-$failed_ts"
-						while [ -e "$failed_cd" ]; do
-							failed_cd="${failed_cd}-1"
-						done
-						log "moving failed chaindata for $r aside to $failed_cd"
-						mv "$dd/geth/chaindata" "$failed_cd"
-					fi
-					log "restoring pre-reset chaindata for $r from $old_cd"
-					mv "$old_cd" "$dd/geth/chaindata"
-				fi
-			done
-			verified_backup || refuse "the backup changed during recovery"
-			cp -p "$BIN/geth.previous" "$BIN/geth.restore" || refuse "could not stage the previous executable"
-			sync -f "$BIN/geth.restore" || refuse "could not flush the previous executable"
-			mv -fT "$BIN/geth.restore" "$GETH" || refuse "could not restore the previous executable"
-			sync -f "$GETH" || refuse "could not persist the previous executable"
-			# Restore the previous record only after its executable is back.
-			# A later retry with a stale process keeps the higher floor.
-			if [ "$up_to_date" = 0 ]; then
-				if cp -p "$STATE.previous" "$STATE.restore" && sync -f "$STATE.restore" && mv -fT "$STATE.restore" "$STATE"; then
-					sync -f "$STATE" || refuse "could not persist the previous release record"
-				else
-					log "warning: the higher release floor remains in place"
-				fi
-			fi
-			for r in "${to_restore[@]+"${to_restore[@]}"}"; do
-				systemctl start "$r" || true
-			done
-		else
-			log "warning: no verified previous release. Manual recovery required"
-		fi
-		exit 1
-	}
-
 	local reset_mode=0
 	local new_genesis=""
 	local u dd ipc before_old unit_old_gen _blk _ts _peers head=0 new_old gen blk ts peers genesis_changed
 
-	for u in $(stale_units); do
+	local rollout
+	if [ "$up_to_date" = 0 ]; then
+		rollout="$planned_units"
+	else
+		rollout=$(stale_units) || refuse "could not enumerate stale units"
+	fi
+	for u in $rollout; do
 		dd=$(datadir_of "$u")
 		ipc=$(ipc_of "$u")
 		before_old=$(list_chaindata_old "$dd")
@@ -692,7 +811,11 @@ main() {
 			log "restarting $u (genesis-reset mode, target genesis $new_genesis)"
 		fi
 
-		systemctl restart "$u"
+		if ! systemctl restart "$u"; then
+			new_old=$(find_new_chaindata_old "$dd" "$before_old")
+			[ -n "$new_old" ] && moved_chaindata["$u"]="$new_old"
+			rollback "$u" "could not restart $u"
+		fi
 
 		if ! wait_ipc_up "$u"; then
 			new_old=$(find_new_chaindata_old "$dd" "$before_old")
@@ -750,9 +873,21 @@ main() {
 	done
 
 	if [ "$reset_mode" = 1 ]; then
-		verify_reset_cluster "$new_genesis" || rollback "" "nodes did not peer and advance on new genesis $new_genesis"
+		verify_cluster genesis-reset "$planned_units" "$new_genesis" || rollback "" "nodes did not peer and advance on new genesis $new_genesis"
+	elif [ "$up_to_date" = 0 ]; then
+		verify_cluster activation "$planned_units" "$gen" || rollback "" "activation health check failed"
 	fi
 
+	if [ "$up_to_date" = 0 ]; then
+		local final_units
+		final_units=$(units) || rollback "" "could not verify activated units"
+		[ "$final_units" = "$planned_units" ] || rollback "" "the units changed during activation"
+		[ "$(sha256sum "$GETH" | cut -d' ' -f1)" = "$new_binary" ] || rollback "" "executable changed during startup"
+		printf '%s %s %s\n' "$tag" "$approved_hash" "$new_binary" >"$STATE.new" || refuse "could not write activation"
+		sync -f "$STATE.new"
+		mv -fT "$STATE.new" "$STATE" || refuse "could not record activation"
+		sync -f "$STATE"
+	fi
 	log "every node runs $tag (previous geth kept at $BIN/geth.previous)"
 }
 
