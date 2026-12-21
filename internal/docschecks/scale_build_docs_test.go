@@ -340,7 +340,7 @@ func checkPublicRoot(t *testing.T, doc string) {
 		fmt.Sprintf("the %d-byte binding", types.GhostBindingSize),
 		fmt.Sprintf("`binding` (%d bytes)", types.GhostBindingSize),
 		fmt.Sprintf("`keccak256(%#02x || rlp(list))`, the binding included", types.GhostBindingTxType),
-		fmt.Sprintf("account (%d) | key identity (%d) | transaction hash (%d)",
+		fmt.Sprintf("account (%d) | ML-DSA key hash (%d) | transaction hash (%d)",
 			common.AddressLength, common.HashLength, common.HashLength),
 		fmt.Sprintf(`K("%s", %#02x, genesis_hash, keccak256(unbound))`, types.GhostBindingTxTag, types.GhostBindingTxType),
 		"`types.ErrGhostBindingSender`",
@@ -400,6 +400,7 @@ func checkPublicRoot(t *testing.T, doc string) {
 	)
 	requireAll(t, where+", binding transaction checks", rules[split:],
 		"an account must register its key before it sends a binding transaction",
+		"registered ML-DSA key hash", "`ErrPublicKeyScheme`", "`ghostpriv.CheckBindingForBlock`",
 	)
 
 	// The gas: none for the root, that of an account transaction of its
