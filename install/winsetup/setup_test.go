@@ -22,6 +22,9 @@ import (
 	"compress/gzip"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"encoding/xml"
 	"errors"
@@ -40,6 +43,9 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/gofrs/flock"
+
+	"github.com/ethereum/go-ethereum/install/internal/approval"
 	"github.com/ethereum/go-ethereum/internal/winsvc"
 )
 
@@ -114,6 +120,8 @@ func gethArchive(t *testing.T, body string) []byte {
 
 // releaseServer serves release files over TLS and counts the requests.
 type releaseServer struct {
+	root  *signer
+	build uint64
 	*httptest.Server
 	mu       sync.Mutex
 	files    map[string][]byte
@@ -123,7 +131,7 @@ type releaseServer struct {
 
 func newReleaseServer(t *testing.T) *releaseServer {
 	t.Helper()
-	rs := &releaseServer{files: make(map[string][]byte)}
+	rs := &releaseServer{root: newSigner(t), files: make(map[string][]byte)}
 	rs.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rs.mu.Lock()
 		defer rs.mu.Unlock()
@@ -146,15 +154,32 @@ func newReleaseServer(t *testing.T) *releaseServer {
 
 func (rs *releaseServer) url() string { return rs.URL + "/download" }
 
-// publish serves archive as the windows-amd64 release, signed by s.
+// publish serves one independently approved, signed release.
 func (rs *releaseServer) publish(s *signer, archive []byte) {
-	rs.publishSigned(archive, ed25519.Sign(s.priv, archive))
+	rs.publishBuild(s, archive, []byte("ghost-setup"), rs.build+1)
 }
-
-func (rs *releaseServer) publishSigned(archive, sig []byte) {
+func (rs *releaseServer) publishBuild(s *signer, archive, setup []byte, build uint64) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	rs.files["ghost-node-windows-amd64.tar.gz"] = archive
+	rs.build = build
+	pub, _ := x509.MarshalPKIXPublicKey(s.pub)
+	key := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pub})
+	issued := time.Date(2026, 10, 26, 8, 0, 0, 0, time.UTC).Unix()
+	script := fmt.Appendf(nil, "release_build=%d\nupdate_issued=%d\nupdate_root=%s\nwindows_setup_amd64=%x\nwindows_archive_amd64=%x\n%s", build, issued, rs.authority(), sha256.Sum256(setup), sha256.Sum256(archive), key)
+	for name, blob := range map[string][]byte{"install.sh": script, "ghost-node-windows-amd64.tar.gz": archive, "ghost-setup-windows-amd64.exe": setup} {
+		rs.files[name] = blob
+		rs.files[name+".sig"] = ed25519.Sign(s.priv, blob)
+	}
+	rs.files["install.sh.root.sig"] = ed25519.Sign(rs.root.priv, script)
+}
+func (rs *releaseServer) authority() string {
+	pub, _ := x509.MarshalPKIXPublicKey(rs.root.pub)
+	return base64.StdEncoding.EncodeToString(pub)
+}
+func (rs *releaseServer) publishSigned(s *signer, archive, sig []byte) {
+	rs.publish(s, archive)
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
 	rs.files["ghost-node-windows-amd64.tar.gz.sig"] = sig
 }
 
@@ -337,37 +362,38 @@ func fakeGeth(t *testing.T, accounts *int) func(string, ...string) ([]byte, erro
 
 // env is one user's Windows computer.
 type env struct {
-	t        *testing.T
-	profile  string
-	home     string
-	selfExe  string
-	runKey   *fakeRunKey
-	procs    *fakeProcesses
-	userEnv  *fakeUserEnv
-	cpus     int
-	accounts int
-	now      time.Time
-	vars     map[string]string
-	key      ed25519.PublicKey
-	tools    *fakeTools
-	busy     map[int]bool // ports other programs listen on
+	t         *testing.T
+	profile   string
+	home      string
+	selfExe   string
+	runKey    *fakeRunKey
+	procs     *fakeProcesses
+	userEnv   *fakeUserEnv
+	cpus      int
+	accounts  int
+	now       time.Time
+	vars      map[string]string
+	authority string
+	customize func(*setup)
+	tools     *fakeTools
+	busy      map[int]bool // ports other programs listen on
 }
 
-func newEnv(t *testing.T, rs *releaseServer, key ed25519.PublicKey) *env {
+func newEnv(t *testing.T, rs *releaseServer) *env {
 	t.Helper()
 	root := t.TempDir()
 	e := &env{
-		t:       t,
-		profile: filepath.Join(root, "profile"),
-		selfExe: filepath.Join(root, "download", setupExeName),
-		runKey:  &fakeRunKey{values: make(map[string]string)},
-		procs:   &fakeProcesses{procs: make(map[int]*fakeProc), environ: make(map[string]string)},
-		userEnv: &fakeUserEnv{values: make(map[string]string)},
-		cpus:    8,
-		now:     time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC),
-		key:     key,
-		tools:   &fakeTools{tasks: make(map[string]*fakeTask), granted: make(map[string]string)},
-		busy:    make(map[int]bool),
+		t:         t,
+		profile:   filepath.Join(root, "profile"),
+		selfExe:   filepath.Join(root, "download", setupExeName),
+		runKey:    &fakeRunKey{values: make(map[string]string)},
+		procs:     &fakeProcesses{procs: make(map[int]*fakeProc), environ: make(map[string]string)},
+		userEnv:   &fakeUserEnv{values: make(map[string]string)},
+		cpus:      8,
+		now:       time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC),
+		authority: rs.authority(),
+		tools:     &fakeTools{tasks: make(map[string]*fakeTask), granted: make(map[string]string)},
+		busy:      make(map[int]bool),
 	}
 	e.home = filepath.Join(e.profile, homeDirName)
 	e.vars = map[string]string{
@@ -398,7 +424,7 @@ func (e *env) run(args ...string) (string, error) {
 	if err != nil {
 		return out.String(), err
 	}
-	s.key = e.key
+	s.authority = e.authority
 	s.arch = "amd64"
 	s.workRoot = filepath.Join(filepath.Dir(e.selfExe), "..", "tmp")
 	s.runKey, s.procs = e.runKey, e.procs
@@ -411,6 +437,10 @@ func (e *env) run(args ...string) (string, error) {
 	s.portBusy = e.portBusy
 	s.now = func() time.Time { return e.now }
 	s.sleep = func(time.Duration) {}
+	s.runSetup = func(string, string, ...string) ([]byte, error) { return nil, errors.New("unexpected setup handoff") }
+	if e.customize != nil {
+		e.customize(s)
+	}
 	err = s.run(m)
 	return out.String(), err
 }
@@ -508,7 +538,7 @@ func TestWinSetupCleanInstall(t *testing.T) {
 	rs := newReleaseServer(t)
 	s := newSigner(t)
 	rs.publish(s, gethArchive(t, "geth"))
-	e := newEnv(t, rs, s.pub)
+	e := newEnv(t, rs)
 
 	out, err := e.run()
 	if err != nil {
@@ -538,7 +568,7 @@ func TestWinSetupCleanInstall(t *testing.T) {
 		"HTTPHost = \"127.0.0.1\"\n",
 		"HTTPPort = 8545\n",
 		"HTTPModules = [\"eth\", \"net\", \"web3\", \"ghost\"]\n",
-		"HTTPCors = [\"https://app.specter.cash\", \"https://wallet.specter.cash\", \"https://ghost-webapp-alpha.vercel.app\", \"https://ghost-wallet-nine.vercel.app\"]\n",
+		"HTTPCors = [\"https://app.specter.cash\", \"https://wallet.specter.cash\"]\n",
 	} {
 		if !strings.Contains(string(config), want) {
 			t.Errorf("the config lacks %q:\n%s", want, config)
@@ -603,7 +633,7 @@ func TestWinSetupGenesisAndPort(t *testing.T) {
 	rs := newReleaseServer(t)
 	s := newSigner(t)
 	rs.publish(s, tarGz(t, tarEntry{name: "./" + gethExeName, body: "geth"}, tarEntry{name: "genesis.json", body: "{}"}))
-	e := newEnv(t, rs, s.pub)
+	e := newEnv(t, rs)
 	e.vars["GHOST_HTTP_PORT"] = "8645"
 	e.vars["GHOST_NO_UPDATE"] = "1"
 
@@ -657,11 +687,11 @@ func TestWinSetupRefusesTamperedArchive(t *testing.T) {
 			if sig == nil && tt.name != "no signature" {
 				sig = ed25519.Sign(s.priv, tt.archive)
 			}
-			rs.publishSigned(tt.archive, sig)
+			rs.publishSigned(s, tt.archive, sig)
 			if tt.name == "no signature" {
 				delete(rs.files, "ghost-node-windows-amd64.tar.gz.sig")
 			}
-			e := newEnv(t, rs, s.pub)
+			e := newEnv(t, rs)
 			if tt.envURL != "" {
 				e.vars["GHOST_RELEASE_URL"] = tt.envURL
 			}
@@ -684,7 +714,7 @@ func TestWinSetupRefusesUntrustedServer(t *testing.T) {
 	rs := newReleaseServer(t)
 	s := newSigner(t)
 	rs.publish(s, gethArchive(t, "geth"))
-	e := newEnv(t, rs, s.pub)
+	e := newEnv(t, rs)
 	delete(e.vars, "GHOST_INSTALL_CA_FILE")
 	_, err := e.run()
 	if err == nil || !strings.Contains(err.Error(), "certificate") {
@@ -697,7 +727,7 @@ func TestWinSetupRefusesUntrustedServer(t *testing.T) {
 func installed(t *testing.T, rs *releaseServer, s *signer) *env {
 	t.Helper()
 	rs.publish(s, gethArchive(t, "geth"))
-	e := newEnv(t, rs, s.pub)
+	e := newEnv(t, rs)
 	if out, err := e.run(); err != nil {
 		t.Fatalf("install failed: %v\n%s", err, out)
 	}
@@ -806,7 +836,7 @@ func TestWinSetupRefusesTamperedUpdate(t *testing.T) {
 
 	good := gethArchive(t, "geth v2")
 	tampered := gethArchive(t, "evil geth")
-	rs.publishSigned(tampered, ed25519.Sign(s.priv, good))
+	rs.publishSigned(s, tampered, ed25519.Sign(s.priv, good))
 	out, err := e.run("--update")
 	if err == nil {
 		t.Fatalf("a tampered update was applied:\n%s", out)
@@ -883,7 +913,7 @@ func TestWinSetupUpdateNeedsInstall(t *testing.T) {
 	rs := newReleaseServer(t)
 	s := newSigner(t)
 	rs.publish(s, gethArchive(t, "geth"))
-	e := newEnv(t, rs, s.pub)
+	e := newEnv(t, rs)
 	_, err := e.run("--update")
 	if err == nil || !strings.Contains(err.Error(), "no Ghost node installed") {
 		t.Fatalf("an update with nothing installed: %v", err)
@@ -923,23 +953,15 @@ func TestWinSetupArgs(t *testing.T) {
 	}
 }
 
-// TestWinSetupReleaseKeyPinned checks the pinned key is the release key in
-// install/release-key.pub, so the two cannot drift apart.
-func TestWinSetupReleaseKeyPinned(t *testing.T) {
-	pub, err := os.ReadFile(filepath.Join("..", "release-key.pub"))
+// A single reviewed authority must cover all installer architectures.
+func TestWinSetupApprovalPinned(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join("..", "install.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := parseKey(pub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := parseKey([]byte(releaseKey))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !got.Equal(want) {
-		t.Error("the key pinned in setup.go is not install/release-key.pub")
+	pin, err := approval.Field(script, "update_root")
+	if err != nil || pin != updateRoot {
+		t.Fatal("installer approval roots differ")
 	}
 }
 
@@ -965,7 +987,7 @@ func TestWinSetupMinerThreadsDefault(t *testing.T) {
 			rs := newReleaseServer(t)
 			s := newSigner(t)
 			rs.publish(s, gethArchive(t, "geth"))
-			e := newEnv(t, rs, s.pub)
+			e := newEnv(t, rs)
 			e.cpus = cpus
 			out, err := e.run()
 			if err != nil {
@@ -989,7 +1011,7 @@ func TestWinSetupMinerThreadsSetting(t *testing.T) {
 	rs := newReleaseServer(t)
 	s := newSigner(t)
 	rs.publish(s, gethArchive(t, "geth"))
-	e := newEnv(t, rs, s.pub)
+	e := newEnv(t, rs)
 	e.vars["GHOST_MINE_THREADS"] = "6"
 	if out, err := e.run(); err != nil {
 		t.Fatalf("install failed: %v\n%s", err, out)
@@ -1082,7 +1104,7 @@ func TestWinSetupMinerThreadsRefusesMalformed(t *testing.T) {
 			rs := newReleaseServer(t)
 			s := newSigner(t)
 			rs.publish(s, gethArchive(t, "geth"))
-			e := newEnv(t, rs, s.pub)
+			e := newEnv(t, rs)
 			e.vars["GHOST_MINE_THREADS"] = value
 			_, err := e.run()
 			want := "GHOST_MINE_THREADS must be the number of CPU cores to mine on, a whole number from 1 to 9999, not '" + value + "'"
@@ -1246,7 +1268,7 @@ func dashArchive(t *testing.T, geth, dash string) []byte {
 func dashEnv(t *testing.T, rs *releaseServer, s *signer, geth, dash string) *env {
 	t.Helper()
 	rs.publish(s, dashArchive(t, geth, dash))
-	e := newEnv(t, rs, s.pub)
+	e := newEnv(t, rs)
 	e.vars["USERNAME"] = "tester"
 	e.vars["USERDOMAIN"] = "PC"
 	return e
@@ -1492,7 +1514,7 @@ func TestWindowsDashboardNoneInRelease(t *testing.T) {
 	rs := newReleaseServer(t)
 	s := newSigner(t)
 	rs.publish(s, gethArchive(t, "geth"))
-	e := newEnv(t, rs, s.pub)
+	e := newEnv(t, rs)
 	e.vars["USERNAME"] = "tester"
 	out, err := e.run()
 	if err != nil {
@@ -1588,7 +1610,7 @@ func TestWindowsUpdateRefusesDowngrade(t *testing.T) {
 	rs := newReleaseServer(t)
 	s := newSigner(t)
 	rs.publish(s, gethArchive(t, "version:2.1.0\nbinary-v2.1.0"))
-	e := newEnv(t, rs, s.pub)
+	e := newEnv(t, rs)
 	if out, err := e.run(); err != nil {
 		t.Fatalf("install v2.1.0 failed: %v\n%s", err, out)
 	}
@@ -1613,7 +1635,7 @@ func TestWindowsUpdateRefusesDowngrade(t *testing.T) {
 		t.Fatalf("re-install downgrade to 2.1.0-rc1 was not refused: %v", err)
 	}
 
-	// Same version with a new binary hash is allowed when no release-build is set, and a newer release (2.2.0) upgrades cleanly.
+	// A newer release with a higher signed build upgrades cleanly.
 	rs.publish(s, gethArchive(t, "version:2.2.0\nbinary-v2.2.0"))
 	if out, err := e.run("--update"); err != nil {
 		t.Fatalf("upgrade to 2.2.0 failed: %v\n%s", err, out)
@@ -1633,8 +1655,8 @@ func TestWindowsUpdateEnforcesSignedReleaseBuildMonotonicity(t *testing.T) {
 	}
 	// Same geth version string (as params/version.go stays constant across tags),
 	// distinguished by the signed release-build embedded inside the archive.
-	rs.publish(s, buildArchive("version:1.12.24-unstable\nbuild-2001000", "2001000"))
-	e := newEnv(t, rs, s.pub)
+	rs.publishBuild(s, buildArchive("version:1.12.24-unstable\nbuild-2001000", "2001000"), []byte("ghost-setup"), 2001000)
+	e := newEnv(t, rs)
 	if out, err := e.run(); err != nil {
 		t.Fatalf("install build 2001000 failed: %v\n%s", err, out)
 	}
@@ -1642,19 +1664,19 @@ func TestWindowsUpdateEnforcesSignedReleaseBuildMonotonicity(t *testing.T) {
 	startedBefore := e.procs.started()
 
 	// Replay of an older signed build with identical geth version is refused.
-	rs.publish(s, buildArchive("version:1.12.24-unstable\nbuild-2000999", "2000999"))
+	rs.publishBuild(s, buildArchive("version:1.12.24-unstable\nbuild-2000999", "2000999"), []byte("ghost-setup"), 2000999)
 	if _, err := e.run("--update"); err == nil || !strings.Contains(err.Error(), "refusing to downgrade") {
 		t.Fatalf("older release-build replay was not refused: %v", err)
 	}
 
 	// Different binary claiming the same build number is refused.
-	rs.publish(s, buildArchive("version:1.12.24-unstable\nbuild-2001000-alt", "2001000"))
+	rs.publishBuild(s, buildArchive("version:1.12.24-unstable\nbuild-2001000-alt", "2001000"), []byte("ghost-setup"), 2001000)
 	if _, err := e.run("--update"); err == nil || !strings.Contains(err.Error(), "refusing to downgrade") {
 		t.Fatalf("equal-build different-binary replay was not refused: %v", err)
 	}
 
-	// Archive missing release-build cannot replace a build-tracked installation.
-	rs.publish(s, buildArchive("version:1.12.24-unstable\nno-build-file", ""))
+	// Removing the optional inner build does not let a different archive reuse a signed build.
+	rs.publishBuild(s, buildArchive("version:1.12.24-unstable\nno-build-file", ""), []byte("ghost-setup"), 2001000)
 	if _, err := e.run("--update"); err == nil || !strings.Contains(err.Error(), "refusing to downgrade") {
 		t.Fatalf("archive without release-build was not refused: %v", err)
 	}
@@ -1663,15 +1685,235 @@ func TestWindowsUpdateEnforcesSignedReleaseBuildMonotonicity(t *testing.T) {
 	}
 
 	// Re-checking the exact same archive (same binary + same build) is an up-to-date no-op.
-	rs.publish(s, buildArchive("version:1.12.24-unstable\nbuild-2001000", "2001000"))
+	rs.publishBuild(s, buildArchive("version:1.12.24-unstable\nbuild-2001000", "2001000"), []byte("ghost-setup"), 2001000)
 	if out, err := e.run("--update"); err != nil || !strings.Contains(out, "up to date") {
 		t.Fatalf("same archive up-to-date check failed: err=%v out=%s", err, out)
 	}
 
 	// Strictly higher signed release-build upgrades cleanly even with identical geth version.
-	rs.publish(s, buildArchive("version:1.12.24-unstable\nbuild-2002000", "2002000"))
+	rs.publishBuild(s, buildArchive("version:1.12.24-unstable\nbuild-2002000", "2002000"), []byte("ghost-setup"), 2002000)
 	if out, err := e.run("--update"); err != nil {
 		t.Fatalf("upgrade to build 2002000 failed: %v\n%s", err, out)
 	}
 	e.requireRunning("version:1.12.24-unstable\nbuild-2002000")
+}
+
+// A signed archive from another build, a missing approval and stale
+// metadata must be rejected before any downloaded program executes.
+func TestWindowsRefusesUnapprovedReleaseBeforeExecution(t *testing.T) {
+	for _, name := range []string{"missing approval", "expired", "older", "zero", "same number other archive", "same number other setup", "swapped signed archive", "swapped signed setup", "missing setup signature", "wrong signer", "damaged receipt", "missing receipt", "damaged build", "wrong inner build"} {
+		t.Run(name, func(t *testing.T) {
+			rs := newReleaseServer(t)
+			signer := newSigner(t)
+			e := installed(t, rs, signer)
+			state := e.readFile(filepath.Join(e.home, "update-approval"))
+			floor := e.readFile(filepath.Join(e.home, "release-build"))
+			before := e.procs.started()
+			old := rs.files["ghost-node-windows-amd64.tar.gz"]
+			oldSig := rs.files["ghost-node-windows-amd64.tar.gz.sig"]
+			rs.publishBuild(signer, gethArchive(t, "geth v2"), []byte("next-setup"), 3)
+			switch name {
+			case "missing approval":
+				delete(rs.files, "install.sh.root.sig")
+			case "expired":
+				e.now = e.now.Add(30 * 24 * time.Hour)
+			case "older":
+				rs.publishBuild(signer, gethArchive(t, "geth"), []byte("ghost-setup"), 5)
+				if out, err := e.run("--update"); err != nil {
+					t.Fatalf("same node newer build: %v %s", err, out)
+				}
+				state = e.readFile(filepath.Join(e.home, "update-approval"))
+				floor = e.readFile(filepath.Join(e.home, "release-build"))
+				if floor != "5\n" {
+					t.Fatal("a release with unchanged geth did not advance the build")
+				}
+				rs.publishBuild(signer, old, []byte("ghost-setup"), 4)
+			case "zero":
+				rs.publishBuild(signer, old, []byte("ghost-setup"), 0)
+			case "same number other archive":
+				rs.publishBuild(signer, gethArchive(t, "new binary"), []byte("ghost-setup"), 1)
+			case "same number other setup":
+				rs.publishBuild(signer, old, []byte("another setup"), 1)
+			case "swapped signed archive":
+				rs.files["ghost-node-windows-amd64.tar.gz"] = old
+				rs.files["ghost-node-windows-amd64.tar.gz.sig"] = oldSig
+			case "swapped signed setup":
+				other := []byte("another signed setup")
+				rs.files["ghost-setup-windows-amd64.exe"] = other
+				rs.files["ghost-setup-windows-amd64.exe.sig"] = ed25519.Sign(signer.priv, other)
+			case "missing setup signature":
+				delete(rs.files, "ghost-setup-windows-amd64.exe.sig")
+			case "wrong signer":
+				rs.files["install.sh.sig"] = ed25519.Sign(newSigner(t).priv, rs.files["install.sh"])
+			case "damaged receipt":
+				state = "damaged\n"
+				if err := os.WriteFile(filepath.Join(e.home, "update-approval"), []byte(state), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "missing receipt":
+				if err := os.Remove(filepath.Join(e.home, "update-approval")); err != nil {
+					t.Fatal(err)
+				}
+			case "damaged build":
+				floor = "bad\n"
+				if err := os.WriteFile(filepath.Join(e.home, "release-build"), []byte(floor), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "wrong inner build":
+				rs.publishBuild(signer, tarGz(t, tarEntry{name: gethExeName, body: "new"}, tarEntry{name: "release-build", body: "1\n"}), []byte("ghost-setup"), 4)
+			}
+			e.customize = func(s *setup) {
+				s.runGeth = func(string, ...string) ([]byte, error) {
+					t.Fatal("executed a binary before checking release approval")
+					return nil, nil
+				}
+				s.runSetup = func(string, string, ...string) ([]byte, error) {
+					t.Fatal("unauthorized setup handoff")
+					return nil, nil
+				}
+			}
+			for _, args := range [][]string{{"--update"}, nil} {
+				if out, err := e.run(args...); err == nil {
+					t.Fatalf("accepted invalid release: %s", out)
+				}
+			}
+			if e.procs.started() != before || e.installedGeth() != "geth" || e.readFile(filepath.Join(e.home, "release-build")) != floor {
+				t.Fatal("rejection changed the installed release")
+			}
+			if name != "missing receipt" && e.readFile(filepath.Join(e.home, "update-approval")) != state {
+				t.Fatal("release approval changed")
+			}
+		})
+	}
+}
+
+// Re-enter the real installer using a different setup image, the exact
+// expected approval, and a config change made by that image only. The
+// original updater must never apply its own logic after the handoff.
+func TestWindowsSignedSetupHandoff(t *testing.T) {
+	for _, variant := range []string{"daily", "manual opt-out", "release changed", "interrupted"} {
+		t.Run(variant, func(t *testing.T) {
+			rs := newReleaseServer(t)
+			signer := newSigner(t)
+			e := installed(t, rs, signer)
+			key := e.runKey
+			if variant == "manual opt-out" {
+				if err := key.Delete(updateValueName); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old := e.readFile(filepath.Join(e.home, "config.toml"))
+			oldSetup := filepath.Join(e.home, setupExeName)
+
+			next := newSigner(t)
+			archive := gethArchive(t, "geth")
+			image := []byte("signed successor")
+			rs.publishBuild(next, archive, image, 2)
+			var launched string
+			var fail = variant == "interrupted"
+			setParent := func(s *setup) {
+				s.self = oldSetup
+				s.runSetup = func(exe, expected string, args ...string) ([]byte, error) {
+					if exe == oldSetup || e.readFile(exe) != string(image) || expected != fmt.Sprintf("%x", sha256.Sum256(rs.files["install.sh"])) || strings.Join(args, " ") != "--update" {
+						t.Fatal("unexpected handoff")
+					}
+					launched = exe
+					if fail {
+						return nil, errors.New("interrupted launch")
+					}
+					if variant == "release changed" {
+						rs.publishBuild(next, archive, image, 3)
+					}
+					parent := e.customize
+					defer func() { e.customize = parent }()
+					e.customize = func(child *setup) {
+						child.self = exe
+						child.expected = expected
+					}
+					previous := webOrigins
+					defer func() { webOrigins = previous }()
+					webOrigins = []string{"https://example.com"}
+					out, err := e.run(args...)
+					return []byte(out), err
+				}
+			}
+			e.customize = setParent
+			args := []string{"--update"}
+			if variant == "daily" {
+				args = append(args, "--daily")
+			}
+			out, err := e.run(args...)
+			if launched == "" {
+				t.Fatalf("no handoff: %v %s", err, out)
+			}
+			if variant == "release changed" || fail {
+				if err == nil || e.readFile(filepath.Join(e.home, "config.toml")) != old {
+					t.Fatal("failed handoff applied the update")
+				}
+				if variant == "release changed" {
+					return
+				}
+				fail = false
+				rs.publishBuild(signer, archive, []byte("ghost-setup"), 1)
+				if _, err := e.run("--update"); err == nil {
+					t.Fatal("lost the release floor after interruption")
+				}
+				rs.publishBuild(next, archive, image, 2)
+				out, err = e.run("--update")
+			}
+			if err != nil {
+				t.Fatalf("update: %v %s", err, out)
+			}
+			config := e.readFile(filepath.Join(e.home, "config.toml"))
+			if !strings.Contains(config, "https://example.com") || e.readFile(filepath.Join(e.home, "release-build")) != "2\n" {
+				t.Fatal("successor did not apply its configuration change")
+			}
+			cmd, enabled, err := key.Get(updateValueName)
+			if err != nil || enabled != (variant != "manual opt-out") || enabled && cmd != winsvc.JoinCommandLine(launched, "--update", "--daily") {
+				t.Fatalf("unexpected next updater %q", cmd)
+			}
+		})
+	}
+}
+
+func TestWindowsSerializesActivationAndRequiresWritableFloor(t *testing.T) {
+	rs := newReleaseServer(t)
+	signer := newSigner(t)
+	e := installed(t, rs, signer)
+	before := e.procs.started()
+	rs.publish(signer, gethArchive(t, "geth v2"))
+	guard := flock.New(e.home + ".setup.lock")
+	ok, err := guard.TryLock()
+	if err != nil || !ok {
+		t.Fatal("cannot acquire setup lock")
+	}
+	requests := rs.count()
+	_, err = e.run("--update")
+	if unlockErr := guard.Unlock(); unlockErr != nil {
+		t.Fatal(unlockErr)
+	}
+	if err == nil || rs.count() != requests {
+		t.Fatal("second installer started a concurrent update")
+	}
+	// A read-only destination after reserving the minimum must leave the
+	// old executable intact and permit only a retry of this release.
+	blocked := filepath.Join(e.home, "release-build.new")
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.run("--update"); err == nil {
+		t.Fatal("ignored a release state error")
+	}
+	if e.procs.started() != before || e.installedGeth() != "geth" {
+		t.Fatal("activation started without a saved floor")
+	}
+	if err := os.Remove(blocked); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if _, err := e.run("--update"); err != nil {
+		t.Fatal(err)
+	}
+	if e.installedGeth() != "geth v2" {
+		t.Fatal("could not retry interrupted activation")
+	}
 }

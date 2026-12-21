@@ -30,6 +30,14 @@ part='(0|[1-9][0-9]{0,2})'
 [[ "$GITHUB_REF_NAME" =~ ^v$part\.$part\.$part$ ]] || refuse "invalid release tag"
 build=$(( BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3] ))
 [[ "$build" -gt 0 && "$(sed -n 's/^release_build=//p' "$file")" == "$build" ]] || refuse "wrong build"
+for arch in amd64 arm64; do
+  exe="ghost-setup-windows-$arch.exe"
+  sum=$(sha256sum "$dist/$exe" | cut -d' ' -f1)
+  [[ "$(sed -n "s/^windows_setup_$arch=//p" "$file")" == "$sum" ]] ||
+    refuse "unapproved $exe"
+  [[ "$(sed -n "s/^windows_archive_$arch=//p" "$file")" == DISABLED && ! -e "$dist/ghost-node-windows-$arch.tar.gz" ]] ||
+    refuse "Windows nodes must stay unpublished"
+done
 for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
   archive="ghost-node-$platform.tar.gz"
   for name in "ghost-verify-$platform" "$archive"; do

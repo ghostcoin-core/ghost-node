@@ -219,6 +219,16 @@ release_build=0
 # Preparation sets the issue time. An approval lasts exactly 30 days.
 update_root=UNCONFIGURED
 update_issued=0
+# Signed data for Windows setup. Windows node archives stay unpublished
+# until the release verifier is available on both Windows architectures.
+# shellcheck disable=SC2034
+windows_setup_amd64=UNCONFIGURED
+# shellcheck disable=SC2034
+windows_setup_arm64=UNCONFIGURED
+# shellcheck disable=SC2034
+windows_archive_amd64=DISABLED
+# shellcheck disable=SC2034
+windows_archive_arm64=DISABLED
 release_url=${GHOST_RELEASE_URL:-https://github.com/ghostcoin-core/ghost-node/releases/latest/download}
 newest_url=${GHOST_LATEST_URL:-https://github.com/ghostcoin-core/ghost-node/releases/latest/download}
 ca_file=${GHOST_INSTALL_CA_FILE:-}
@@ -586,9 +596,8 @@ set_etherbase() {
 }
 
 # web_cors is the config's HTTPCors line: the origins of the Ghost web apps
-# whose pages may call the node's HTTP RPC. The last two are the apps' older
-# addresses, which still serve them.
-web_cors='HTTPCors = ["https://app.specter.cash", "https://wallet.specter.cash", "https://ghost-webapp-alpha.vercel.app", "https://ghost-wallet-nine.vercel.app"]'
+# whose pages may call the node's HTTP RPC. Exclude retired hosting aliases.
+web_cors='HTTPCors = ["https://app.specter.cash", "https://wallet.specter.cash"]'
 
 # set_web_cors rewrites the config's HTTPCors line to web_cors when it is
 # another, keeping every other line, so a node installed before the web apps

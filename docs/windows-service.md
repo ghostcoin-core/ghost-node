@@ -161,6 +161,30 @@ Windows releases come back once the verifier is built and linked for
 windows-amd64 and windows-arm64, with a test that imports a block holding a
 real reveal on a Windows build.
 
+## Release checks while Windows stays disabled
+
+The offline approval covers the setup executables. It must explicitly
+disable Windows node archives. The publication check rejects a Windows
+archive even when signed. These checks and the refusal in each installer
+remain in force until the verifier is available.
+
+Tests exercise the dormant update path on a local release server with
+synthetic binaries. The updater uses the same [offline approval](emergency-release.md)
+as Unix. It reads the signed installer as data and checks both signatures,
+the validity window, a positive build and the exact setup and archive hashes
+for this architecture. Any inner build marker must agree. Before running
+the new binaries it checks the saved minimum build. An existing installation
+without an approval requires trusted recovery. A build number can be
+retried only with the same approved manifest.
+
+Manual and login updates share a lock. Each reserves the build and manifest
+digest before activation. If setup changes, the caller saves a separately
+named executable and runs it with the expected manifest digest. The new
+setup reacquires the lock and verifies the entire release again. A changed
+release stops the handoff. The existing login entry follows the verified
+successor and an opt-out stays in effect. The previous executable might
+still be in use, so its bytes are left alone.
+
 ## What is tested where
 
 - `go test ./internal/winsvc/` runs the service logic with a fake Run key and

@@ -73,7 +73,7 @@ const (
 )
 
 // The web app origins the node's HTTP RPC must allow.
-var webOrigins = []string{"https://app.specter.cash", "https://wallet.specter.cash", "https://ghost-webapp-alpha.vercel.app", "https://ghost-wallet-nine.vercel.app"}
+var webOrigins = []string{"https://app.specter.cash", "https://wallet.specter.cash"}
 
 // assetName and verifierName are the release's archive and checker for os on
 // this computer's processor.
@@ -1057,7 +1057,7 @@ func checkInstalledAndMiningTo(t *testing.T, env *installEnv, geth string, out s
 		"HTTPHost = \"127.0.0.1\"\n",
 		fmt.Sprintf("HTTPPort = %d\n", env.httpPort),
 		"HTTPModules = [\"eth\", \"net\", \"web3\", \"ghost\"]\n",
-		fmt.Sprintf("HTTPCors = [%q, %q, %q, %q]\n", webOrigins[0], webOrigins[1], webOrigins[2], webOrigins[3]),
+		fmt.Sprintf("HTTPCors = [%q, %q]\n", webOrigins[0], webOrigins[1]),
 	} {
 		if !strings.Contains(string(config), want) {
 			t.Fatalf("the config has no line %q:\n%s", want, config)

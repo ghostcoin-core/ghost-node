@@ -57,7 +57,8 @@ on:
       - build/dashboard-commit
       - install/pin-verifier-hashes.sh
       - install/check-approval.sh
-      - install/check-approval.sh
+      - install/internal/approval/**
+      - install/winsetup/**
       - install/verify/**
   workflow_dispatch:
 
@@ -325,6 +326,8 @@ jobs:
             test -s "$exe"
             hash="$(sha256sum "$exe" | cut -d' ' -f1)"
             [[ $hash =~ ^[0-9a-f]{64}$ ]] && [ "$hash" != "$zero" ]
+            test "$(grep -cx "windows_setup_$arch=UNCONFIGURED" dist/install.sh)" = 1
+            sed -i "s/^windows_setup_$arch=UNCONFIGURED$/windows_setup_$arch=$hash/" dist/install.sh
             # Exactly one placeholder line per arch in each script, replaced in place.
             test "$(grep -cE "^[[:space:]]+$arch = '$zero'\$" dist/install.ps1)" -eq 1
             sed -i -E "s/^([[:space:]]+$arch = ')$zero'\$/\1$hash'/" dist/install.ps1
