@@ -28,6 +28,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/ghosttree"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/params/ghost"
 	"github.com/ethereum/go-ethereum/params/types/genesisT"
 	"github.com/holiman/uint256"
 )
@@ -628,5 +629,60 @@ func TestBundleMatchesLoneReveals(t *testing.T) {
 			chain := s.f.newChain()
 			s.f.insert(chain, blocks)
 		}
+	}
+}
+
+func TestBundleLocalBurnCoverage(t *testing.T) {
+	useStub(t)
+	if got := types.GhostBundleGasCapacity(ghost.MaxBlockGasLimit); got != 31 {
+		t.Fatalf("block capacity %d, want 31", got)
+	}
+	s := newBundleChain(t, ghost.MaxBlockGasLimit, nil)
+	out := u256(ghostAmount(1, 10))
+	a, b := s.reveal("one", bundleTo(1), out), s.reveal("two", bundleTo(2), out)
+	wrong := s.reveal("skip", bundleTo(3), out)
+	wrong.Fee = new(uint256.Int).AddUint64(s.fee.Total, 1)
+	s.f.prove(wrong)
+	for _, tc := range []struct {
+		name string
+		body []*ghostpriv.Reveal
+		want error
+		logs int
+	}{
+		{"exactly covered", []*ghostpriv.Reveal{a}, nil, 1},
+		{"second payment covers omitted item", []*ghostpriv.Reveal{a, wrong, b}, nil, 2},
+		{"skipped item pays nothing", []*ghostpriv.Reveal{a, wrong}, ghostpriv.ErrBundleCoverage, 0},
+		{"duplicate pays once", []*ghostpriv.Reveal{a, a}, ghostpriv.ErrBundleCoverage, 0},
+		{"no payments", []*ghostpriv.Reveal{wrong}, ghostpriv.ErrBundleAllSkipped, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, st := s.env(t)
+			env.Header.BaseFee = s.fee.Price.ToBig()
+			env.Header.GasUsed = 101
+			before := st.IntermediateRoot(true)
+			tx := bundleTx(t, s.bundle(tc.body...))
+			st.SetTxContext(tx.Hash(), 0)
+			start := env.Header.GasLimit - env.Header.GasUsed
+			gp := new(core.GasPool).AddGas(start)
+			receipt, err := core.ApplyGhostBundleForPacking(s.chain.Config(), gp, st, env.Header, s.chain, s.f.genesis.Hash(), tx)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if err == nil {
+				if receipt == nil || len(receipt.Logs) != tc.logs || receipt.GasUsed != tx.Gas() || gp.Gas() != start-tx.Gas() || env.Header.GasUsed != 101+tx.Gas() {
+					t.Fatal("wrong receipt or gas charge")
+				}
+				return
+			}
+			if receipt != nil || st.IntermediateRoot(true) != before || len(st.Logs()) != 0 || gp.Gas() != start || env.Header.GasUsed != 101 {
+				t.Fatal("refusal changed block candidate")
+			}
+			if tc.want == ghostpriv.ErrBundleCoverage {
+				receipt, err = core.ApplyGhostBundle(s.chain.Config(), gp, st, env.Header, s.chain, s.f.genesis.Hash(), common.Hash{}, tx, &env.Header.GasUsed)
+				if err != nil || receipt == nil || len(receipt.Logs) != 1 {
+					t.Fatalf("historical replay changed: %v", err)
+				}
+			}
+		})
 	}
 }

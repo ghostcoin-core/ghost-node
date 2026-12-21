@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/ghosttree"
@@ -45,8 +46,7 @@ const (
 	// BundleVersion is the only version of the bundle payload.
 	BundleVersion uint16 = 0x0001
 
-	// BundleMaxReveals is the largest count of a bundle, 44 batches of 32
-	// reveals.
+	// BundleMaxReveals limits decoding. Fitting into a block is stricter.
 	BundleMaxReveals = types.GhostBundleMaxReveals
 
 	// BundleBodySize is the length of one bundled reveal, 190 + 380 bytes.
@@ -386,6 +386,10 @@ type BundleSkip struct {
 	Err   error
 }
 
+// ErrBundleCoverage is a local selection decision. It is never returned
+// while validating a block received from the network.
+var ErrBundleCoverage = errors.New("successful bundle reveals do not cover the block base fee")
+
 // ApplyBundle checks a bundle and applies its reveals in order. The
 // structural checks (CheckBundle) run first, before any change; a failure of
 // one is returned and makes the block invalid. Then each reveal runs checks
@@ -399,12 +403,25 @@ type BundleSkip struct {
 // returned, in order. The gas is the caller's: it is the bundle's whole,
 // skipped reveals included. On an error nothing is changed.
 func ApplyBundle(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte) ([]BundleSkip, error) {
+	return applyBundle(st, env, verifier, envelope, false)
+}
+
+// ApplyBundleForPacking selects a candidate for a locally produced block.
+// A skipped reveal pays nothing. Count only the actual burn of successful
+// reveals, never a tip or a nominal fee. Apply the entire bundle exactly
+// once so eligibility cannot change between testing and applying it.
+func ApplyBundleForPacking(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte) ([]BundleSkip, error) {
+	return applyBundle(st, env, verifier, envelope, true)
+}
+
+func applyBundle(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte, requireCoverage bool) ([]BundleSkip, error) {
 	b, err := CheckBundle(env, verifier, envelope)
 	if err != nil {
 		return nil, err
 	}
 	start := st.Snapshot()
 	var skipped []BundleSkip
+	var burned big.Int
 	for i, r := range b.Reveals {
 		snap := st.Snapshot()
 		fee, kind, err := checkRevealFields(st, env, r)
@@ -413,6 +430,9 @@ func ApplyBundle(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte) 
 			kind = RevealState
 		}
 		if err == nil {
+			if requireCoverage {
+				burned.Add(&burned, fee.Burn.ToBig())
+			}
 			continue
 		}
 		if kind == RevealStructural {
@@ -425,6 +445,16 @@ func ApplyBundle(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte) 
 	if len(skipped) == len(b.Reveals) {
 		st.RevertToSnapshot(start)
 		return skipped, ErrBundleAllSkipped
+	}
+	if requireCoverage {
+		// At least one successful reveal checked the including base fee.
+		// Use full-width arithmetic even at the largest accepted fee.
+		gas := types.GhostBundleGas(len(b.Reveals))
+		needed := new(big.Int).Mul(env.Header.BaseFee, new(big.Int).SetUint64(gas))
+		if burned.Cmp(needed) < 0 {
+			st.RevertToSnapshot(start)
+			return skipped, ErrBundleCoverage
+		}
 	}
 	return skipped, nil
 }

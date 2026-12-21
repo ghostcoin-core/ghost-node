@@ -179,7 +179,8 @@ func checkBundle(t *testing.T, doc string) {
 		"`"+fmt.Sprintf("%#02x", types.GhostBundleTxType)+" || payload`",
 		"`keccak256("+fmt.Sprintf("%#02x", types.GhostBundleTxType)+" || payload)`",
 		"up to "+comma(types.GhostBundleMaxReveals)+" version 2 ordinary reveals",
-		fmt.Sprintf("(%d batches of 32)", types.GhostBundleMaxReveals/32),
+		"29 batches of 8 reveals, or 232",
+		"This is a block selection policy.",
 		fmt.Sprintf("version, `%#04x`", ghostpriv.BundleVersion),
 		"count, 1 to "+comma(types.GhostBundleMaxReveals),
 		"| 12 | "+comma(types.GhostBundleProofSize)+" | root proof, then zeros |",
@@ -229,7 +230,7 @@ func checkBundle(t *testing.T, doc string) {
 	if one != types.GhostRevealGas || maxFit != types.GhostRevealGas+30*types.GhostBundlePerRevealGas {
 		t.Fatalf("bundle gas %d, %d does not match G_PRIV + (count-1)*GhostBundlePerRevealGas", one, maxFit)
 	}
-	if maxFit > ghost.MaxBlockGasLimit || over <= ghost.MaxBlockGasLimit {
+	if maxFit > ghost.MaxBlockGasLimit || over <= ghost.MaxBlockGasLimit || types.GhostBundleGasCapacity(ghost.MaxBlockGasLimit) != 31 {
 		t.Errorf("the document says a block holds up to 31 reveals and no more: %d and %d gas against %d",
 			maxFit, over, ghost.MaxBlockGasLimit)
 	}

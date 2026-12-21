@@ -343,8 +343,8 @@ charge requires a coordinated consensus upgrade and replay checks.
 
 ## Private bundle
 
-A private bundle carries one root proof in place of the proofs of up to
-1,408 version 2 ordinary reveals (44 batches of 32), each without its proof
+A private bundle carries one root proof. The wire format can encode up to
+1,408 version 2 ordinary reveals, each without its proof
 field (`core/types/tx_ghost_bundle.go`, `core/ghostpriv/bundle.go`). It is
 the typed transaction `0x55 || payload`, with hash
 `keccak256(0x55 || payload)`. The payload is a fixed layout, not RLP:
@@ -422,11 +422,22 @@ consensus maximum block gas limit of 30,000,000
 ([account transactions](account-transactions.md#block-gas-limit-and-message-size))
 a block holds a bundle of one reveal (26,614,792 gas) up to 31 reveals
 (29,896,072 gas); a bundle of 32 reveals takes 30,005,448 gas and fits no
-block. The reveal pool refuses, with `txpool.ErrGasLimit` and before any verification,
+block. The production proof has room for 29 batches of 8 reveals, or 232
+in total. Neither that capacity nor the wire limit overrides the gas limit.
+The reveal pool refuses, with `txpool.ErrGasLimit` and before any verification,
 a bundle whose gas is above the head's block gas limit, and never fetches
 one announced with such a count. The bundle has no gas price of its own:
 each applied reveal pays its window fee as a lone reveal does, and a skipped
-reveal pays none. The receipt is one typed receipt of type `0x55`, status 1,
+reveal pays none.
+
+When building a block locally, the node includes a bundle only if the total
+base fees burned by the applied reveals cover the block base fee times the
+entire bundle gas, including skipped bodies. It restores the pre-bundle
+state and gas on refusal. This is a block selection policy. Import still
+applies the existing consensus rules, including the independent fee check
+for each applied reveal.
+
+The receipt is one typed receipt of type `0x55`, status 1,
 with the bundle's whole gas and the reveal logs of the applied reveals in
 order, each the version 2 reveal log of [Receipts](#receipts).
 

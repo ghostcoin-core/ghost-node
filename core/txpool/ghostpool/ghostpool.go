@@ -1374,16 +1374,14 @@ func (p *Pool) admitBundle(hash common.Hash, b *ghostpriv.Bundle, decodeErr erro
 	return p.remoteSlot(peer)
 }
 
-// bundleFits refuses with txpool.ErrGasLimit a bundle of count reveals
-// whose gas, count times G_PRIV (types.GhostBundleGas), is above the head's
-// block gas limit: no block on the head can include it. At the consensus
-// maximum of ghost.MaxBlockGasLimit that is every bundle of more than one
-// reveal. The caller holds the lock.
+// bundleFits applies the shared proof cost and the per-body surcharge to
+// the available gas. The caller holds the lock.
 func (p *Pool) bundleFits(count int) error {
 	if p.head == nil {
 		return errors.New("reveal pool not initialised")
 	}
-	if gas := types.GhostBundleGas(count); gas > p.head.GasLimit {
+	if count < 1 || count > types.GhostBundleGasCapacity(p.head.GasLimit) {
+		gas := types.GhostBundleGas(count)
 		return fmt.Errorf("%w: bundle of %d reveals takes %d gas, block gas limit %d", txpool.ErrGasLimit, count, gas, p.head.GasLimit)
 	}
 	return nil

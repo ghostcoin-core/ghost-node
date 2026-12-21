@@ -290,21 +290,34 @@ func applyGhostReveal(config ctypes.ChainConfigurator, gp *GasPool, statedb *sta
 	return ghostNativeReceipt(config, statedb, header, blockHash, tx, gas, usedGas), nil
 }
 
-// applyGhostBundle applies a bundle (type 0x55) in the block of header: it
-// takes exactly count times G_PRIV from the block gas pool, which must hold
-// it, checks the bundle's structure and root proof with the active proof
-// verifier and applies its reveals in order, skipping those whose
-// state-dependent checks fail (ghostpriv.ApplyBundle). A structural failure
-// makes the block invalid. The receipt is one receipt of type 0x55, status
-// successful, with the bundle's whole gas and the logs of the applied
-// reveals in order.
-// ApplyGhostBundle applies a private bundle (type 0x55) in the block of
-// header, for both block processing and block building in the miner.
+// ApplyGhostBundle applies the consensus rules of a private bundle. It
+// charges the root plus incremental gas for every body, including skips.
+// Local block assembly uses the stricter selection rule below.
 func ApplyGhostBundle(config ctypes.ChainConfigurator, gp *GasPool, statedb *state.StateDB, header *types.Header, chain ghostpriv.ChainReader, genesis common.Hash, blockHash common.Hash, tx *types.Transaction, usedGas *uint64) (*types.Receipt, error) {
 	return applyGhostBundle(config, gp, statedb, header, chain, genesis, blockHash, tx, usedGas)
 }
 
 func applyGhostBundle(config ctypes.ChainConfigurator, gp *GasPool, statedb *state.StateDB, header *types.Header, chain ghostpriv.ChainReader, genesis common.Hash, blockHash common.Hash, tx *types.Transaction, usedGas *uint64) (*types.Receipt, error) {
+	return applyGhostBundleWith(config, gp, statedb, header, chain, genesis, blockHash, tx, usedGas, ghostpriv.ApplyBundle)
+}
+
+// ApplyGhostBundleForPacking requires enough burn for all reserved gas.
+// The candidate has no block hash yet. A refusal consumes neither gas
+// nor state and creates no receipt.
+func ApplyGhostBundleForPacking(config ctypes.ChainConfigurator, gp *GasPool, statedb *state.StateDB, header *types.Header, chain ghostpriv.ChainReader, genesis common.Hash, tx *types.Transaction) (*types.Receipt, error) {
+	available := gp.Gas()
+	before := statedb.Snapshot()
+	receipt, err := applyGhostBundleWith(config, gp, statedb, header, chain, genesis, common.Hash{}, tx, &header.GasUsed, ghostpriv.ApplyBundleForPacking)
+	if err != nil {
+		statedb.RevertToSnapshot(before)
+		gp.SetGas(available)
+	}
+	return receipt, err
+}
+
+type bundleApplyFn func(ghostpriv.StateDB, *ghostpriv.BlockEnv, ghostpriv.Verifier, []byte) ([]ghostpriv.BundleSkip, error)
+
+func applyGhostBundleWith(config ctypes.ChainConfigurator, gp *GasPool, statedb *state.StateDB, header *types.Header, chain ghostpriv.ChainReader, genesis common.Hash, blockHash common.Hash, tx *types.Transaction, usedGas *uint64, apply bundleApplyFn) (*types.Receipt, error) {
 	if tx.Type() != types.GhostBundleTxType {
 		return nil, fmt.Errorf("%w: type %#x is not a bundle", types.ErrTxTypeNotSupported, tx.Type())
 	}
@@ -318,7 +331,7 @@ func applyGhostBundle(config ctypes.ChainConfigurator, gp *GasPool, statedb *sta
 		ChainID: config.GetChainID(),
 		Genesis: genesis,
 	}
-	if _, err := ghostpriv.ApplyBundle(statedb, env, ghostpriv.ActiveVerifier(), tx.GhostBundleEnvelope()); err != nil {
+	if _, err := apply(statedb, env, ghostpriv.ActiveVerifier(), tx.GhostBundleEnvelope()); err != nil {
 		return nil, err
 	}
 	return ghostNativeReceipt(config, statedb, header, blockHash, tx, gas, usedGas), nil
