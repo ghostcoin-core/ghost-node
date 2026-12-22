@@ -258,8 +258,16 @@ downloads use the checked-in manifests and locks. Compilation runs
 without network access. The script checks the architecture, revision,
 UTC commit date and static link before copying the executable to
 `build/bin/geth`. The `check` argument also builds the other commands
-and runs the real-proof tests. For macOS use the native release toolchain
-and the development command above.
+and runs the real-proof tests.
+
+For macOS use the native release toolchain and run
+`bash build/native-release.sh`. The same command builds the unpublished
+Windows test executable on Windows. The script uses a fresh module cache.
+Go's package-level path rules can leave the directory of a shared assembly
+include in a binary. The [build helper](build/asmtrim/main.go) extends the
+assembler's existing rules to remove the temporary module cache prefix.
+It leaves assembly source and dependency files unchanged. The release
+test workflow compares the result with a build in a separate checkout.
 
 Use the exact `toolchain` directive in `go.mod` for every release
 program. The `go` directive is only a minimum. Run
