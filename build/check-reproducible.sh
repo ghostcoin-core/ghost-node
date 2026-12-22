@@ -25,12 +25,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Go on Windows needs a native path for GOCACHE, not a Git Bash one.
-cache_root="$work"
-if command -v cygpath >/dev/null 2>&1; then
-	cache_root="$(cygpath -m "$work")"
-fi
-
 sha256() {
 	if command -v sha256sum >/dev/null 2>&1; then
 		sha256sum "$1" | cut -d' ' -f1
@@ -70,8 +64,7 @@ for name in a second-build-dir; do
 			bash build/linux-release.sh node >"$work/build-$name.log" 2>&1 ||
 				{ cat "$work/build-$name.log"; exit 1; }
 		else
-			GOCACHE="$cache_root/cache-$name" GOMODCACHE="$cache_root/mod-$name" \
-				CARGO_HOME="$cache_root/cargo-$name" GOFLAGS=-modcacherw go run build/ci.go install ./cmd/geth >"$work/build-$name.log" 2>&1 ||
+			bash build/native-release.sh >"$work/build-$name.log" 2>&1 ||
 				{ cat "$work/build-$name.log"; exit 1; }
 		fi
 	)

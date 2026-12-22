@@ -52,6 +52,9 @@ on:
       - build/dashboard.sh
       - build/dashboard_test.sh
       - build/linux-release.sh
+      - build/native-release.sh
+      - build/asmtrim/**
+      - build/ci.go
       - build/release-go.sh
       - go.mod
       - build/linux-release.dockerfile
@@ -148,18 +151,25 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           bash build/linux-release.sh node
-      - name: Build geth
+      - name: Build geth with a fresh module cache
         if: matrix.os != 'linux'
+        run: bash build/native-release.sh
+      - name: Compare the native test build with a separate checkout
+        if: github.event_name == 'pull_request' && matrix.os != 'linux'
+        env:
+          OS: ${{ matrix.os }}
         run: |
           set -euo pipefail
-          temp="$(mktemp -d)"
-          trap 'rm -rf -- "$temp"' EXIT
-          cache="$(cd "$temp" && pwd -P)"
-          if command -v cygpath >/dev/null 2>&1; then
-            cache="$(cygpath -m "$cache")"
-          fi
-          GOCACHE="$cache/build" GOMODCACHE="$cache/modules" CARGO_HOME="$cache/cargo" \
-            GOFLAGS=-modcacherw go run build/ci.go install ./cmd/geth
+          other="$(mktemp -d)"
+          trap 'rm -rf -- "$other"' EXIT
+          git -C "$other" init -q --template=
+          git -C "$other" fetch -q --depth=1 --no-tags --no-recurse-submodules "$PWD" "$GITHUB_SHA"
+          git -C "$other" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$other" rev-parse HEAD)" = "$GITHUB_SHA"
+          bash "$other/build/native-release.sh"
+          exe=geth
+          if [ "$OS" = windows ]; then exe=geth.exe; fi
+          cmp "build/bin/$exe" "$other/build/bin/$exe"
       # RandomX's arm64 JIT and Windows memory code meet only on this target,
       # and no other workflow runs there, so its tests run here.
       - name: Test RandomX
