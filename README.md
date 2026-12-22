@@ -266,8 +266,10 @@ Windows test executable on Windows. The script uses a fresh module cache.
 Go's package-level path rules can leave the directory of a shared assembly
 include in a binary. The [build helper](build/asmtrim/main.go) extends the
 assembler's existing rules to remove the temporary module cache prefix.
-It leaves assembly source and dependency files unchanged. The release
-test workflow compares the result with a build in a separate checkout.
+It leaves assembly source and dependency files unchanged. The Windows
+ARM64 test build omits Go's path-dependent link action ID and retains
+the source commit and date. The release test compares the complete
+executables from separate checkouts byte for byte.
 
 Use the exact `toolchain` directive in `go.mod` for every release
 program. The `go` directive is only a minimum. Run
