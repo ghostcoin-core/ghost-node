@@ -249,7 +249,7 @@ func doInstall(cmdline []string) {
 	}
 
 	// Configure the build.
-	gobuild := tc.Go("build", buildFlags(env, *goos, *staticlink, buildTags)...)
+	gobuild := tc.Go("build", buildFlags(env, *goos, targetArch, *staticlink, buildTags)...)
 
 	// The toolchain turns cgo on for another processor only; another
 	// operating system needs it as well.
@@ -300,7 +300,7 @@ func doInstall(cmdline []string) {
 }
 
 // buildFlags returns the go tool flags for building.
-func buildFlags(env build.Environment, goos string, staticLinking bool, buildTags []string) (flags []string) {
+func buildFlags(env build.Environment, goos, goarch string, staticLinking bool, buildTags []string) (flags []string) {
 	var ld []string
 	if env.Commit != "" {
 		ld = append(ld, "-X", "github.com/ethereum/go-ethereum/internal/version.gitCommit="+env.Commit)
@@ -310,6 +310,12 @@ func buildFlags(env build.Environment, goos string, staticLinking bool, buildTag
 	// and there is no downside to this, so we just keep doing it.
 	if goos == "darwin" {
 		ld = append(ld, "-s")
+	}
+	// With llvm-mingw on Windows ARM64, the Go link action ID can vary
+	// between fresh builds even when their program bytes agree. Omit it
+	// at link time, as for ghost-dash. Keep the commit and date above.
+	if goos == "windows" && goarch == "arm64" {
+		ld = append(ld, "-buildid=")
 	}
 	// On Windows, static linking puts the C and C++ runtimes and winpthread
 	// into geth.exe, so it needs no DLL beside it.
