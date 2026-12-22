@@ -229,22 +229,55 @@ the installer cannot use is refused with nothing installed.
 
 ## Building
 
-You need Go 1.26 (the exact toolchain is pinned in `go.mod`) and a C compiler.
+For development, use the Go version in `go.mod`, the Rust version in
+`rust-toolchain.toml` and a native C and C++ toolchain.
 
 ```sh
 go run build/ci.go install ./cmd/geth
 ```
 
-The executable is written to `build/bin/geth`. Release builds use the
-`ghostrelease` build tag, which leaves out the fake proof-of-work modes the
-tests use. Builds are reproducible: the same commit gives the same bytes on
-the same platform, whatever directory it is built in. So is the release's
-`ghost-dash`, built with `CGO_ENABLED=0 -trimpath` from the pinned dashboard
-commit. To check both yourself:
+The command writes `build/bin/geth`. The `ghostrelease` build tag excludes
+the fake proof-of-work modes used in tests. Different native compilers,
+linkers and static C libraries can give different executables even with
+the same Go and Rust versions.
+
+### Check a release
+
+Start from a clean, independently authenticated commit. For Linux, use a
+native amd64 or arm64 machine with Docker and run the following command.
 
 ```sh
-build/check-reproducible.sh
+bash build/linux-release.sh node
 ```
+
+This is the Linux release recipe. It builds the committed source in a fresh
+checkout using the two image digests in
+[`build/linux-release.dockerfile`](build/linux-release.dockerfile).
+Review those digests alongside compiler or library updates. Dependency
+downloads use the checked-in manifests and locks. Compilation runs
+without network access. The script checks the architecture, revision,
+UTC commit date and static link before copying the executable to
+`build/bin/geth`. The `check` argument also builds the other commands
+and runs the real-proof tests. For macOS use the native release toolchain
+and the development command above.
+
+With the pinned Go toolchain installed locally, compare two builds of
+both programs on the same target. On Linux this uses the Docker recipe
+twice. The dashboard builds require clean standalone checkouts of the
+revision in `build/dashboard-commit`. The script fetches that revision
+and checks the embedded source revision and target in both copies.
+It takes the helper and pin from the same node revision, with separate
+Go build and module caches for each build. Each Linux and macOS node
+build also starts with an empty Cargo home. The dashboard builds offline.
+Set `EXPECTED_TARGET` to the native target (for example `linux-arm64`)
+to require an exact match with an expected release label.
+
+```sh
+build/check-reproducible.sh geth.sha256 ghost-dash.sha256
+```
+
+Compare both digests with a separate operator's rebuild and the actual
+candidate. Matching two local builds alone does not authenticate a release.
 
 ## Tests
 
