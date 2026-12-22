@@ -273,7 +273,9 @@ revision in `build/dashboard-commit`. The script fetches that revision
 and checks the embedded source revision and target in both copies.
 It takes the helper and pin from the same node revision, with separate
 Go build and module caches for each build. Each Linux and macOS node
-build also starts with an empty Cargo home. The dashboard builds offline.
+build also starts with an empty Cargo home. The dashboard builds offline
+from a fresh local checkout with line ending conversion disabled. That
+keeps the bundled web files identical across checkout settings.
 Set `EXPECTED_TARGET` to the native target (for example `linux-arm64`)
 to require an exact match with an expected release label.
 
