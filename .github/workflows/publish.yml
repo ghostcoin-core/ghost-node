@@ -33,6 +33,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       actions: read
+      attestations: read
       contents: write
     env:
       TAG: ${{ inputs.tag }}
@@ -117,18 +118,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          tag="$TAG"
-          bash install/check-publication.sh
-          gh release create "$tag" dist/ghost-node-{linux,darwin}-{amd64,arm64}.tar.gz dist/ghost-node-{linux,darwin}-{amd64,arm64}.tar.gz.sig \
-            dist/ghost-setup-windows-amd64.exe dist/ghost-setup-windows-amd64.exe.sig \
-            dist/ghost-setup-windows-arm64.exe dist/ghost-setup-windows-arm64.exe.sig \
-            dist/ghost-verify-linux-amd64 dist/ghost-verify-linux-amd64.sig \
-            dist/ghost-verify-linux-arm64 dist/ghost-verify-linux-arm64.sig \
-            dist/ghost-verify-darwin-amd64 dist/ghost-verify-darwin-amd64.sig \
-            dist/ghost-verify-darwin-arm64 dist/ghost-verify-darwin-arm64.sig \
-            dist/install.sh dist/install.sh.sig dist/install.sh.root.sig dist/install.ps1 dist/install.ps1.sig \
-            dist/install.cmd dist/install.cmd.sig dist/SHA256SUMS \
-            --verify-tag --title "Ghost node $tag" --latest \
-            --notes "Ghost node built from $SHA. Verify install.sh with its offline .root.sig and online .sig before running it. Windows node installation remains disabled."
+        run: bash install/publish-checked.sh

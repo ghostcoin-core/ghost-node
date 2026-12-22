@@ -46,6 +46,7 @@ on:
       - .github/workflows/publish.yml
       - install/checkcandidate/**
       - install/check-publication.sh
+      - install/publish-checked.sh
       - install/install.sh
       - build/dashboard-commit
       - install/pin-verifier-hashes.sh

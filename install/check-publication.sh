@@ -36,7 +36,25 @@ jq -en --argjson run "$run" --argjson file "$candidate_file" --argjson reviews "
     .user.id != $run.actor.id and .user.id != $run.triggering_actor.id)
 ' >/dev/null || refuse "missing distinct release approval or mismatched build provenance"
 
-tags=$(gh api --paginate "$repo/releases?per_page=100" --jq '.[].tag_name')
+# Immediately before publication our own draft will also be listed.
+# It must still be exactly one unpublished record for this approved tag.
+# Keep every other version in the comparison, including other drafts.
+[[ $# = 0 || ( $# = 1 && ${1:-} =~ $positive ) ]] || refuse "invalid draft identifier"
+versions=$(gh api --paginate --slurp "$repo/releases?per_page=100" |
+  jq -ce --arg id "${1:-}" --arg tag "$TAG" '
+    if type == "array" and length > 0 and all(.[]; type == "array") then add
+    else error("missing version history") end |
+    if all(.[]; .tag_name | type == "string" and length > 0) then .
+    else error("missing release tag") end |
+    if $id == "" then .
+    else
+      (map(select((.id|tostring) == $id))) as $ours |
+      if ($ours | length) == 1 and $ours[0].draft == true and
+        $ours[0].published_at == null and $ours[0].tag_name == $tag
+      then map(select((.id|tostring) != $id))
+      else error("missing or changed draft") end
+    end | map(.tag_name)')
+tags=$(jq -r '.[]' <<< "$versions")
 while IFS= read -r previous; do
   if floor=$(build_of "$previous") && (( build <= floor )); then
     refuse "a release at or above this version already exists"
