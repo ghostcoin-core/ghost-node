@@ -261,6 +261,11 @@ UTC commit date and static link before copying the executable to
 and runs the real-proof tests. For macOS use the native release toolchain
 and the development command above.
 
+Use the exact `toolchain` directive in `go.mod` for every release
+program. The `go` directive is only a minimum. Run
+`bash build/release-go.sh check` to verify the active Go installation.
+The release jobs check both the compiler and the resulting binaries.
+
 With the pinned Go toolchain installed locally, compare two builds of
 both programs on the same target. On Linux this uses the Docker recipe
 twice. The dashboard builds require clean standalone checkouts of the

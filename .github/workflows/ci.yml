@@ -40,9 +40,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: compiler
+        run: bash build/release-go.sh version >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version: ${{ steps.compiler.outputs.version }}
+      - name: Verify the installed Go toolchain
+        run: bash build/release-go.sh check
       - name: gofmt, go mod tidy, go vet, release and link checks
         run: bash build/ci-gate.sh typecheck
 
@@ -54,10 +58,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: compiler
+        run: bash build/release-go.sh version >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version: ${{ steps.compiler.outputs.version }}
           cache: false
+      - name: Verify the installed Go toolchain
+        run: bash build/release-go.sh check
       - name: Build every command, run the real-proof verifier tests
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -105,9 +113,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: compiler
+        run: bash build/release-go.sh version >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version: ${{ steps.compiler.outputs.version }}
+      - name: Verify the installed Go toolchain
+        run: bash build/release-go.sh check
       - name: Test
         env:
           SHARD: ${{ matrix.shard }}
@@ -138,9 +150,13 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - id: compiler
+        run: bash build/release-go.sh version >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version: ${{ steps.compiler.outputs.version }}
+      - name: Verify the installed Go toolchain
+        run: bash build/release-go.sh check
       - name: Ethereum test fixtures
         env:
           PART: ${{ matrix.part }}
@@ -158,9 +174,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: compiler
+        run: bash build/release-go.sh version >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version: ${{ steps.compiler.outputs.version }}
+      - name: Verify the installed Go toolchain
+        run: bash build/release-go.sh check
       # Only the linked roots test uses AVX2 and parallel generation.
       # The release build and the default statement checks stay portable.
       - name: Use the hosted CPU for the two independent root examples
@@ -209,10 +229,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: compiler
+        run: bash build/release-go.sh version >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version: ${{ steps.compiler.outputs.version }}
           cache: false
+      - name: Verify the installed Go toolchain
+        run: bash build/release-go.sh check
       - name: Build twice and compare
         env:
           EXPECTED_TARGET: ${{ matrix.target }}

@@ -11,6 +11,7 @@
 # (geth's) and dashboard-output-file (ghost-dash's) when they are given, so
 # that builds on different machines can be compared.
 set -euo pipefail
+export GOTOOLCHAIN=local
 
 root="$(git rev-parse --show-toplevel)"
 revision="$(git -C "$root" rev-parse --verify 'HEAD^{commit}')"
@@ -43,6 +44,8 @@ sha256() {
 for name in a second-build-dir; do
 	git -C "$root" worktree add --detach --quiet "$work/$name" "$revision"
 done
+go_check="$work/a/build/release-go.sh"
+"$go_check" check
 dash_build="$work/a/build/dashboard.sh"
 dash_commit="$("$dash_build" pin)"
 dash_os="$(go env GOOS)"
@@ -72,6 +75,7 @@ for name in a second-build-dir; do
 				{ cat "$work/build-$name.log"; exit 1; }
 		fi
 	)
+	"$go_check" check "$dir/build/bin/$exe"
 	hashes+=("$(sha256 "$dir/build/bin/$exe")")
 done
 
