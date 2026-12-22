@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/ethereum/go-ethereum/install/recovery/internal/local"
 )
 
 func must(t *testing.T, err error) {
@@ -56,15 +57,15 @@ func fresh(t *testing.T) (ed25519.PublicKey, []byte) {
 func TestRecovery(t *testing.T) {
 	root := t.TempDir()
 	private := filepath.Join(root, "private")
-	code := newCode()
+	code := local.NewCode()
 	must(t, prepare(private, code))
-	recipientFile, err := readFile(filepath.Join(private, "recipient.txt"))
+	recipientFile, err := local.ReadFile(filepath.Join(private, "recipient.txt"))
 	must(t, err)
 	recipient, err := age.ParseHybridRecipient(strings.TrimSuffix(string(recipientFile), "\n"))
 	must(t, err)
-	identity, err := readFile(filepath.Join(private, "identity.age"))
+	identity, err := local.ReadFile(filepath.Join(private, "identity.age"))
 	must(t, err)
-	_, err = unlock(identity, newCode())
+	_, err = unlock(identity, local.NewCode())
 	reject(t, err)
 	recovered, err := unlock(identity, code)
 	must(t, err)
@@ -72,12 +73,12 @@ func TestRecovery(t *testing.T) {
 		t.Fatal("incorrect recipient")
 	}
 	pub, raw := fresh(t)
-	sealed, err := seal(raw, recipient)
+	sealed, err := local.Seal(raw, recipient)
 	must(t, err)
 	if bytes.Contains(sealed, raw) || bytes.Contains(identity, []byte(recovered.String())) {
 		t.Fatal("unprotected output")
 	}
-	must(t, create(filepath.Join(private, "signer.age"), sealed))
+	must(t, local.Create(filepath.Join(private, "signer.age"), sealed))
 	dir := filepath.Join(root, "round")
 	var sig []byte
 	must(t, witness(pub, dir, func(digest string) error {
@@ -85,12 +86,12 @@ func TestRecovery(t *testing.T) {
 			t.Fatal("missing challenge digest")
 		}
 		must(t, prove(pub, private, dir, code))
-		sig, err = readFile(filepath.Join(dir, "response"))
+		sig, err = local.ReadFile(filepath.Join(dir, "response"))
 		must(t, err)
 		if len(sig) != ed25519.SignatureSize {
 			t.Fatal("bad response length")
 		}
-		c, err := readFile(filepath.Join(dir, "challenge"))
+		c, err := local.ReadFile(filepath.Join(dir, "challenge"))
 		must(t, err)
 		if ed25519.Verify(pub, c, sig) {
 			t.Fatal("signed raw input")
@@ -99,7 +100,7 @@ func TestRecovery(t *testing.T) {
 	}, time.Now))
 	reject(t, witness(pub, dir, func(string) error { t.Fatal("existing exchange reused"); return nil }, time.Now))
 	replay := filepath.Join(root, "retry")
-	reject(t, witness(pub, replay, func(string) error { return create(filepath.Join(replay, "response"), sig) }, time.Now))
+	reject(t, witness(pub, replay, func(string) error { return local.Create(filepath.Join(replay, "response"), sig) }, time.Now))
 	for _, path := range []string{"identity.age", "signer.age", "recipient.txt"} {
 		file := filepath.Join(private, path)
 		st, err := os.Stat(file)
@@ -107,14 +108,14 @@ func TestRecovery(t *testing.T) {
 		if st.Mode().Perm()&0077 != 0 {
 			t.Fatal("unexpected file permissions")
 		}
-		reject(t, create(file, []byte("refuse replacement")))
+		reject(t, local.Create(file, []byte("refuse replacement")))
 	}
 	other, err := age.GenerateHybridIdentity()
 	must(t, err)
-	_, err = openBackup(sealed, other)
+	_, err = local.OpenBackup(sealed, other)
 	reject(t, err)
 	for _, data := range [][]byte{raw, sealed[:len(sealed)-1], append(bytes.Clone(sealed), 0)} {
-		b, err := openBackup(data, recovered)
+		b, err := local.OpenBackup(data, recovered)
 		reject(t, err)
 		if b != nil {
 			t.Fatal("released incomplete data")
@@ -147,7 +148,7 @@ func TestSignerAndMessage(t *testing.T) {
 	must(t, err)
 	path := filepath.Join(t.TempDir(), "public")
 	data := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
-	must(t, create(path, data))
+	must(t, local.Create(path, data))
 	checked, err := trustedKey(path)
 	must(t, err)
 	if !pub.Equal(checked) {
@@ -175,7 +176,7 @@ func TestFreshWitness(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "exchange")
 			at := time.Unix(0, 0)
 			err := witness(pub, dir, func(string) error {
-				c, err := readFile(filepath.Join(dir, "challenge"))
+				c, err := local.ReadFile(filepath.Join(dir, "challenge"))
 				must(t, err)
 				if tc.replace {
 					c[0] ^= 1
@@ -184,7 +185,7 @@ func TestFreshWitness(t *testing.T) {
 				sig, err := answer(pub, c, key)
 				must(t, err)
 				at = at.Add(tc.elapsed)
-				return create(filepath.Join(dir, "response"), sig)
+				return local.Create(filepath.Join(dir, "response"), sig)
 			}, func() time.Time { return at })
 			if (err == nil) != tc.accept {
 				t.Fatal("wrong witness decision")
@@ -200,16 +201,16 @@ func TestInputBoundaries(t *testing.T) {
 	reject(t, run(nil))
 	d := t.TempDir()
 	file := filepath.Join(d, "oversize")
-	must(t, create(file, make([]byte, maxFile+1)))
-	_, err := readFile(file)
+	must(t, local.Create(file, make([]byte, local.MaxFile+1)))
+	_, err := local.ReadFile(file)
 	reject(t, err)
-	_, err = readFile(d)
+	_, err = local.ReadFile(d)
 	reject(t, err)
 	link := filepath.Join(d, "link")
 	if os.Symlink(file, link) == nil {
-		_, err = readFile(link)
+		_, err = local.ReadFile(link)
 		reject(t, err)
-		reject(t, create(link, []byte{1}))
+		reject(t, local.Create(link, []byte{1}))
 	}
 }
 
@@ -225,7 +226,7 @@ func TestBackupInteroperation(t *testing.T) {
 	}
 	d := t.TempDir()
 	private := filepath.Join(d, "offline")
-	code := newCode()
+	code := local.NewCode()
 	must(t, prepare(private, code))
 	key, err := exec.Command("openssl", "genpkey", "-algorithm", "ed25519").Output()
 	must(t, err)
@@ -235,7 +236,7 @@ func TestBackupInteroperation(t *testing.T) {
 	pub, err := export.Output()
 	must(t, err)
 	known := filepath.Join(d, "trusted.pem")
-	must(t, create(known, pub))
+	must(t, local.Create(known, pub))
 	pinned, err := trustedKey(known)
 	must(t, err)
 	encrypt := exec.Command(binary, "--encrypt", "--recipients-file", filepath.Join(private, "recipient.txt"))
@@ -243,7 +244,7 @@ func TestBackupInteroperation(t *testing.T) {
 	backup, err := encrypt.Output()
 	must(t, err)
 	clear(key)
-	must(t, create(filepath.Join(private, "signer.age"), backup))
+	must(t, local.Create(filepath.Join(private, "signer.age"), backup))
 	exchange := filepath.Join(d, "test")
 	must(t, witness(pinned, exchange, func(string) error {
 		return prove(pinned, private, exchange, code)

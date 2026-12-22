@@ -25,119 +25,36 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
-	"encoding/base32"
 	"encoding/hex"
 	"encoding/pem"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"time"
 
 	"filippo.io/age"
+	"github.com/ethereum/go-ethereum/install/recovery/internal/local"
 )
 
-// Never propagate library errors containing input (including secret identities).
-var refused = errors.New("recovery check failed")
-
 const (
-	maxFile        = 16 << 10
-	maxWork        = 18
 	responseWindow = 30 * time.Minute
 	domain         = "ghost-node/online-signer-backup-check/v1\n"
 )
 
-func readLimited(r io.Reader, limit int64) ([]byte, error) {
-	b, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil || len(b) == 0 || int64(len(b)) > limit {
-		clear(b)
-		return nil, refused
-	}
-	return b, nil
-}
-
-func readFile(path string) ([]byte, error) {
-	st, err := os.Lstat(path)
-	if err != nil || !st.Mode().IsRegular() || st.Size() > maxFile {
-		return nil, refused
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, refused
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(st, opened) {
-		return nil, refused
-	}
-	return readLimited(f, maxFile)
-}
-
-// Never replace an existing file. Flush before reporting success. A partial
-// file from an interrupted write is invalid and cannot be used for recovery.
-func create(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return refused
-	}
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err != nil || closeErr != nil {
-		return refused
-	}
-	return nil
-}
-
-func seal(data []byte, r age.Recipient) ([]byte, error) {
-	var out bytes.Buffer
-	w, err := age.Encrypt(&out, r)
-	if err != nil {
-		return nil, refused
-	}
-	if _, err = w.Write(data); err != nil || w.Close() != nil {
-		return nil, refused
-	}
-	return out.Bytes(), nil
-}
-
-func openBackup(ciphertext []byte, i age.Identity) ([]byte, error) {
-	if len(ciphertext) > maxFile {
-		return nil, refused
-	}
-	r, err := age.Decrypt(bytes.NewReader(ciphertext), i)
-	if err != nil {
-		return nil, refused
-	}
-	// Read through authenticated EOF, including the last chunk.
-	return readLimited(r, 4096)
-}
-
-var encoding = base32.StdEncoding.WithPadding(base32.NoPadding)
-
-func newCode() string {
-	var b [32]byte
-	rand.Read(b[:])
-	defer clear(b[:])
-	return encoding.EncodeToString(b[:])
-}
-
 func unlock(blob []byte, code string) (*age.HybridIdentity, error) {
 	i, err := age.NewScryptIdentity(code)
 	if err != nil {
-		return nil, refused
+		return nil, local.Refused
 	}
-	i.SetMaxWorkFactor(maxWork)
-	raw, err := openBackup(blob, i)
+	i.SetMaxWorkFactor(local.MaxWork)
+	raw, err := local.OpenBackup(blob, i)
 	if err != nil {
-		return nil, refused
+		return nil, local.Refused
 	}
 	defer clear(raw)
 	key, err := age.ParseHybridIdentity(string(raw))
 	if err != nil {
-		return nil, refused
+		return nil, local.Refused
 	}
 	return key, nil
 }
@@ -145,51 +62,51 @@ func unlock(blob []byte, code string) (*age.HybridIdentity, error) {
 func prepare(dir, code string) error {
 	id, err := age.GenerateHybridIdentity()
 	if err != nil {
-		return refused
+		return local.Refused
 	}
 	lock, err := age.NewScryptRecipient(code)
 	if err != nil {
-		return refused
+		return local.Refused
 	}
-	lock.SetWorkFactor(maxWork)
+	lock.SetWorkFactor(local.MaxWork)
 	raw := []byte(id.String())
 	defer clear(raw)
-	ciphertext, err := seal(raw, lock)
+	ciphertext, err := local.Seal(raw, lock)
 	if err != nil {
-		return refused
+		return local.Refused
 	}
 	if os.Mkdir(dir, 0700) != nil {
-		return refused
+		return local.Refused
 	}
 	path := filepath.Join(dir, "identity.age")
-	if create(path, ciphertext) != nil {
-		return refused
+	if local.Create(path, ciphertext) != nil {
+		return local.Refused
 	}
-	written, err := readFile(path)
+	written, err := local.ReadFile(path)
 	if err != nil {
-		return refused
+		return local.Refused
 	}
 	recovered, err := unlock(written, code)
 	if err != nil || recovered.Recipient().String() != id.Recipient().String() {
-		return refused
+		return local.Refused
 	}
 	// Publish the recipient last. No partial setup should invite a backup.
-	return create(filepath.Join(dir, "recipient.txt"), []byte(id.Recipient().String()+"\n"))
+	return local.Create(filepath.Join(dir, "recipient.txt"), []byte(id.Recipient().String()+"\n"))
 }
 
 func trustedKey(path string) (ed25519.PublicKey, error) {
-	input, err := readFile(path)
+	input, err := local.ReadFile(path)
 	if err != nil {
-		return nil, refused
+		return nil, local.Refused
 	}
 	b, rest := pem.Decode(input)
 	if b == nil || b.Type != "PUBLIC KEY" || len(b.Headers) != 0 || len(rest) != 0 || !bytes.Equal(pem.EncodeToMemory(b), input) {
-		return nil, refused
+		return nil, local.Refused
 	}
 	key, err := x509.ParsePKIXPublicKey(b.Bytes)
 	pub, ok := key.(ed25519.PublicKey)
 	if err != nil || !ok {
-		return nil, refused
+		return nil, local.Refused
 	}
 	return pub, nil
 }
@@ -202,86 +119,86 @@ func message(pub ed25519.PublicKey, challenge []byte) []byte {
 // Ed25519 key. Reject other formats instead of guessing what they contain.
 func answer(pub ed25519.PublicKey, challenge, private []byte) ([]byte, error) {
 	if len(challenge) != 32 {
-		return nil, refused
+		return nil, local.Refused
 	}
 	block, rest := pem.Decode(private)
 	if block == nil {
-		return nil, refused
+		return nil, local.Refused
 	}
 	defer clear(block.Bytes)
 	if block.Type != "PRIVATE KEY" || len(block.Headers) != 0 || len(rest) != 0 || !bytes.HasPrefix(private, []byte("-----BEGIN PRIVATE KEY-----\n")) {
-		return nil, refused
+		return nil, local.Refused
 	}
 	canonical := pem.EncodeToMemory(block)
 	defer clear(canonical)
 	if !bytes.Equal(private, canonical) {
-		return nil, refused
+		return nil, local.Refused
 	}
 	obj, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	sk, ok := obj.(ed25519.PrivateKey)
 	if err != nil || !ok {
-		return nil, refused
+		return nil, local.Refused
 	}
 	defer clear(sk)
 	if !sk.Public().(ed25519.PublicKey).Equal(pub) {
-		return nil, refused
+		return nil, local.Refused
 	}
 	msg := message(pub, challenge)
 	sig := ed25519.Sign(sk, msg)
 	if !ed25519.Verify(pub, msg, sig) {
-		return nil, refused
+		return nil, local.Refused
 	}
 	return sig, nil
 }
 
 func prove(pub ed25519.PublicKey, dir, exchange, code string) error {
-	challenge, err := readFile(filepath.Join(exchange, "challenge"))
+	challenge, err := local.ReadFile(filepath.Join(exchange, "challenge"))
 	if err != nil || len(challenge) != 32 {
-		return refused
+		return local.Refused
 	}
-	identity, err := readFile(filepath.Join(dir, "identity.age"))
+	identity, err := local.ReadFile(filepath.Join(dir, "identity.age"))
 	if err != nil {
-		return refused
+		return local.Refused
 	}
-	backup, err := readFile(filepath.Join(dir, "signer.age"))
+	backup, err := local.ReadFile(filepath.Join(dir, "signer.age"))
 	if err != nil {
-		return refused
+		return local.Refused
 	}
 	id, err := unlock(identity, code)
 	if err != nil {
-		return refused
+		return local.Refused
 	}
-	raw, err := openBackup(backup, id)
+	raw, err := local.OpenBackup(backup, id)
 	if err != nil {
-		return refused
+		return local.Refused
 	}
 	defer clear(raw)
 	sig, err := answer(pub, challenge, raw)
 	if err != nil {
-		return refused
+		return local.Refused
 	}
-	return create(filepath.Join(exchange, "response"), sig)
+	return local.Create(filepath.Join(exchange, "response"), sig)
 }
 
 func witness(pub ed25519.PublicKey, dir string, wait func(string) error, now func() time.Time) error {
 	if os.Mkdir(dir, 0700) != nil {
-		return refused
+		return local.Refused
 	}
 	var nonce [32]byte
 	rand.Read(nonce[:])
 	started := now()
-	if create(filepath.Join(dir, "challenge"), nonce[:]) != nil {
-		return refused
+	if local.Create(filepath.Join(dir, "challenge"), nonce[:]) != nil {
+		return local.Refused
 	}
 	digest := sha256.Sum256(message(pub, nonce[:]))
 	if wait(hex.EncodeToString(digest[:])) != nil {
-		return refused
+		return local.Refused
 	}
-	sig, err := readFile(filepath.Join(dir, "response"))
+	sig, err := local.ReadFile(filepath.Join(dir, "response"))
 	elapsed := now().Sub(started)
 	// The transfer medium cannot replace the original challenge in memory.
 	if err != nil || elapsed < 0 || elapsed >= responseWindow || !ed25519.Verify(pub, message(pub, nonce[:]), sig) {
-		return refused
+		return local.Refused
 	}
 	return nil
 }

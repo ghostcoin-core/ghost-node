@@ -12,6 +12,8 @@ before signing. Existing releases and existing installations still follow
 their original policy. This procedure covers numbered Linux and macOS node
 installers and the seed updater. Windows node installation stays disabled.
 
+Use the [disconnected approval procedure](../install/recovery/authority/README.md)
+for separate key generation, witnessed recovery and review on each device.
 Under independent offline custody, keep an Ed25519 approval key and a
 [SLH-DSA-SHAKE-128s](https://csrc.nist.gov/pubs/fips/205/final) approval
 key. Keep both separate from the online Ed25519 release signer, build
@@ -64,6 +66,9 @@ For seeds, provision the local checker and public pin as described in
 GitHub Actions builds the tagged commit and the dashboard revision in
 `build/dashboard-commit`. Rebuild the candidate on an independent machine
 and compare its contents with the tagged build before approving it.
+The release and offline tools both package the two programs with the
+same build file and fixed archive headers. Rebuild with the pinned
+toolchain. Identical packaging cannot make different binaries agree.
 
 ## Online signing key recovery
 

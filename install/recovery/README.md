@@ -2,7 +2,7 @@
 
 This procedure checks an encrypted backup against a previously authenticated
 Ed25519 public key. It creates no signing key and grants no release approval.
-The separate offline approval keys have their own recovery procedure.
+The offline keys have a [separate approval and recovery procedure](authority/README.md).
 The only supported signer input is an age-encrypted, canonical unencrypted
 PKCS#8 Ed25519 PEM file. Other encodings require a separate review. Never
 send a private key or recovery code through an issue, chat, log or shell
