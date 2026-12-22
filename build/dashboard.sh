@@ -92,6 +92,7 @@ export GOTOOLCHAIN=local
 temp="$(mktemp -d)"
 trap 'rm -rf -- "$temp"' EXIT
 cache="$(cd "$temp" && pwd -P)"
+canonical="$cache/source"
 if command -v cygpath >/dev/null 2>&1; then
 	cache="$(cygpath -m "$cache")"
 fi
@@ -100,12 +101,24 @@ export GOENV=off GOPROXY=off GOWORK=off GOFLAGS='' GOCACHEPROG=''
 mkdir -p "$3"
 out="$(cd "$3" && pwd -P)"
 [[ ! -e $out/$exe && ! -L $out/$exe ]] || die "output already exists"
+input="$(cd "$2" && pwd -P)"
+(cd "$input" && check_source)
+# Git can report a clean checkout after converting the line endings in
+# embedded web assets. Build a fresh, unconverted copy of the pinned tree.
+mkdir "$canonical"
 (
-	cd "$2"
+	cd "$canonical"
+	export GIT_ALLOW_PROTOCOL=file
+	git init --quiet --template=
+	git config core.autocrlf false
+	git config core.eol lf
+	git fetch --quiet --depth=1 --no-tags --no-recurse-submodules "$input" "$pin"
+	git checkout --quiet --detach "$pin"
 	check_source
 	# A Windows node may need cgo, but the dashboard never does.
 	CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
 		go build -buildvcs=true -trimpath -ldflags=-buildid= -o "$out/" ./...
 	check_source
 )
+(cd "$input" && check_source)
 verify "$out/$exe"

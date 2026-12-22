@@ -16,6 +16,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 src="$work/dashboard-src"
 git init --quiet "$src"
+git -C "$src" config core.autocrlf false
 git -C "$src" fetch --quiet --depth 1 --no-tags "$repo" "$pin"
 git -C "$src" checkout --quiet --detach FETCH_HEAD
 os="$(go env GOOS)"
@@ -55,6 +56,20 @@ GOCACHE="$work/unused" GOMODCACHE="$work/unused-mod" "$helper" build "$copy" "$w
 [[ ! -e $work/unused && ! -e $work/unused-mod ]]
 bin="$work/out/$exe"
 cmp "$work/reference/$exe" "$bin"
+# A second clean checkout can contain CRLF in go:embed inputs. Both
+# checkouts must yield the unconverted release bytes without edits.
+converted="$work/converted"
+git clone --quiet --no-local --no-tags --no-checkout "$src" "$converted"
+git -C "$converted" config core.autocrlf true
+git -C "$converted" checkout --quiet --detach "$pin"
+if cmp -s "$src/web/index.html" "$converted/web/index.html"; then
+	echo "expected a converted dashboard fixture" >&2
+	exit 1
+fi
+cp "$converted/web/index.html" "$work/original.html"
+"$helper" build "$converted" "$work/unconverted" "$os" "$arch"
+cmp "$bin" "$work/unconverted/$exe"
+cmp "$work/original.html" "$converted/web/index.html"
 
 reject "incorrect build metadata" "$helper" verify "$bin" "$os" "$other"
 
