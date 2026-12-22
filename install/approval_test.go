@@ -430,7 +430,7 @@ case "$*" in
   *runs/15/approvals) echo "$REVIEWS";;
   *runs/12) echo "$RUN";;
   *artifacts/14) echo "$BLOB";;
-  *releases*) touch "$ORDER.history"; echo "$PREVIOUS";;
+  *releases*) touch "$ORDER.history"; printf '%s\n' "$PREVIOUS" | jq -Rs '[split("\n")|map(select(length>0)|{tag_name:.})]';;
   *) exit 1;;
 esac
 `

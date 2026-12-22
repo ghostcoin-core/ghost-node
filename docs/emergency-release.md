@@ -123,6 +123,28 @@ for organization members and an independent reviewer for publication.
    include `install.sh.root.sig` and `SHA256SUMS`. Verify the published
    bytes independently. Remove the spent approval from the environment.
 
+### Verify the published files
+
+Keep immutable releases enabled. Before approving, verify that setting
+on the intended repository. The publication job has no administrative
+access. It creates a draft, compares all 28 file names, lengths and SHA-256
+digests with the signed directory, then rechecks the approval, version
+order, tag and protected branch. Only that exact draft ID is excluded
+from the version comparison. Only that ID may be published.
+
+A draft is mutable. These operations are separate requests. The job checks
+the published release ID, tag, latest pointer, immutable flag, upload IDs,
+file lengths and digests again. It verifies the signed release statement
+with the GitHub CLI and compares all its asset subjects with the local
+files and its tag subject with the approved source. This platform receipt
+supplements the independent signatures. It cannot replace them.
+
+A failure during upload can leave a draft. Never publish that draft by
+hand or resume a failed run. Investigate and preserve the receipts. A
+failure after publication can leave a visible release. Verify its actual
+status, halt rollout and follow the incident procedure. If necessary,
+prepare a higher release with fresh approval. Never reuse a tag.
+
 ## What installed nodes enforce
 
 The scheduled updater uses its own pinned checker and offline public key
