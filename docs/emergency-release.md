@@ -65,6 +65,14 @@ GitHub Actions builds the tagged commit and the dashboard revision in
 `build/dashboard-commit`. Rebuild the candidate on an independent machine
 and compare its contents with the tagged build before approving it.
 
+## Online signing key recovery
+
+Use the [disconnected recovery exercise](../install/recovery/README.md)
+to check an encrypted backup against the independently trusted release
+public key. The separate tool creates a recovery recipient and checks a
+fresh challenge. It cannot sign a release. It does not replace testing
+the recovery of both offline approval keys.
+
 ## Who signs
 
 The offline custodian approves the exact installer. The release workflow
