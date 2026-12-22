@@ -49,6 +49,11 @@ on:
       - install/publish-checked.sh
       - install/install.sh
       - build/dashboard-commit
+      - build/dashboard.sh
+      - build/dashboard_test.sh
+      - build/linux-release.sh
+      - build/linux-release.dockerfile
+      - build/check-reproducible.sh
       - install/pin-verifier-hashes.sh
       - install/check-approval.sh
       - install/internal/approval/**
@@ -94,6 +99,14 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Check the native release target
+        env:
+          EXPECTED_TARGET: ${{ matrix.os }}-${{ matrix.arch }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --quiet HEAD -- build
+          build/dashboard.sh native "$EXPECTED_TARGET"
       # The windows-11-arm runner's gcc is an x86-64 mingw toolchain, which
       # cannot assemble the arm64 cgo files. Build windows-arm64 with
       # llvm-mingw's native aarch64 clang instead, pinned by version and
@@ -124,8 +137,23 @@ jobs:
           set -euo pipefail
           "$CC" --version
           "$CC" -dumpmachine | grep -q '^aarch64-w64-'
+      - name: Build geth with the pinned Linux compiler and libraries
+        if: matrix.os == 'linux'
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash build/linux-release.sh node
       - name: Build geth
-        run: go run build/ci.go install ./cmd/geth
+        if: matrix.os != 'linux'
+        run: |
+          set -euo pipefail
+          temp="$(mktemp -d)"
+          trap 'rm -rf -- "$temp"' EXIT
+          cache="$(cd "$temp" && pwd -P)"
+          if command -v cygpath >/dev/null 2>&1; then
+            cache="$(cygpath -m "$cache")"
+          fi
+          GOCACHE="$cache/build" GOMODCACHE="$cache/modules" CARGO_HOME="$cache/cargo" \
+            GOFLAGS=-modcacherw go run build/ci.go install ./cmd/geth
       # RandomX's arm64 JIT and Windows memory code meet only on this target,
       # and no other workflow runs there, so its tests run here.
       - name: Test RandomX
@@ -135,11 +163,7 @@ jobs:
         id: dashboard
         run: |
           set -euo pipefail
-          commit="$(tr -d '[:space:]' <build/dashboard-commit)"
-          if ! [[ $commit =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::build/dashboard-commit must hold the full 40-character SHA of a ghost-node-dashboard commit"
-            exit 1
-          fi
+          commit="$(build/dashboard.sh pin)"
           echo "commit=$commit" >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -148,18 +172,18 @@ jobs:
           path: dashboard-src
           persist-credentials: false
       - name: Build ghost-dash
-        working-directory: dashboard-src
         env:
           COMMIT: ${{ steps.dashboard.outputs.commit }}
+          OS: ${{ matrix.os }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$COMMIT"
-          # Static on every target: the Windows arm64 toolchain above turns
-          # cgo on for geth, and the dashboard needs none. Every main package
-          # of the dashboard is written to dist/dash; ghost-dash is its
-          # program.
-          CGO_ENABLED=0 go build -trimpath -ldflags=-buildid= -o "$GITHUB_WORKSPACE/dist/dash/" ./...
-          ls -l "$GITHUB_WORKSPACE/dist/dash"
+          test "$(git -C dashboard-src rev-parse HEAD)" = "$COMMIT"
+          build/dashboard.sh build dashboard-src dist/dash "$OS" "$ARCH"
+          ls -l dist/dash
+      - name: Check dashboard source and revision handling
+        if: matrix.os == 'linux' && matrix.arch == 'amd64'
+        run: bash build/dashboard_test.sh dashboard-src
       - name: Package
         env:
           OS: ${{ matrix.os }}

@@ -64,8 +64,10 @@ For seeds, provision the local checker and public pin as described in
 ## Who builds
 
 GitHub Actions builds the tagged commit and the dashboard revision in
-`build/dashboard-commit`. Rebuild the candidate on an independent machine
-and compare its contents with the tagged build before approving it.
+`build/dashboard-commit`. Follow the [release build steps](../README.md#check-a-release) on a
+separately controlled machine. On Linux use the pinned build environment.
+Check the actual dashboard and node bytes against the tagged candidate
+before approving it. If either differs, stop and reconcile the inputs.
 The release and offline tools both package the two programs with the
 same build file and fixed archive headers. Rebuild with the pinned
 toolchain. Identical packaging cannot make different binaries agree.
