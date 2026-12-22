@@ -51,6 +51,8 @@ on:
       - install/pin-verifier-hashes.sh
       - install/check-approval.sh
       - install/internal/approval/**
+      - install/internal/releasearchive/**
+      - install/pack/**
       - install/winsetup/**
       - install/verify/**
   workflow_dispatch:
@@ -189,9 +191,9 @@ jobs:
           mkdir -p dist/stage
           cp "build/bin/$exe" "dist/stage/$exe"
           cp "dist/dash/$dash" "dist/stage/$dash"
-          printf '%s\n' "$release_build" > dist/stage/release-build
           archive="ghost-node-$OS-$ARCH.tar.gz"
-          tar -C dist/stage -czf "dist/$archive" "$exe" "$dash" release-build
+          # Use the same metadata-independent package format as offline approval.
+          go run -mod=readonly ./install/pack dist/stage "$release_build" "dist/$archive"
           test "$(tar -tzf "dist/$archive" | sort | tr '\n' ' ')" = "$(printf '%s\n' "$dash" "$exe" release-build | sort | tr '\n' ' ')"
           tar -tzf "dist/$archive"
       # A Windows build has no reveal proof verifier, so it would reject every

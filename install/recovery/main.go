@@ -23,33 +23,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 
-	"golang.org/x/term"
+	"github.com/ethereum/go-ethereum/install/recovery/internal/local"
 )
 
 const usage = "usage: release-recovery prepare NEW-PRIVATE-DIR | witness TRUSTED-PUBLIC-KEY NEW-EXCHANGE-DIR | prove TRUSTED-PUBLIC-KEY PRIVATE-DIR EXCHANGE-DIR"
-
-func readCode(tty *os.File) (string, error) {
-	fmt.Fprintln(tty, "Enter the recovery code from paper (hidden):")
-	raw, err := term.ReadPassword(int(tty.Fd()))
-	defer clear(raw)
-	fmt.Fprintln(tty)
-	if err != nil {
-		return "", refused
-	}
-	code := strings.ReplaceAll(strings.TrimSpace(string(raw)), " ", "")
-	if len(code) != encoding.EncodedLen(32) {
-		return "", refused
-	}
-	decoded, err := encoding.DecodeString(code)
-	defer clear(decoded)
-	if err != nil || encoding.EncodeToString(decoded) != code {
-		return "", refused
-	}
-	return code, nil
-}
 
 func run(args []string) error {
 	if len(args) == 0 {
@@ -71,34 +50,15 @@ func run(args []string) error {
 	default:
 		return errors.New(usage)
 	}
-	// An operator must use a trusted local console. These checks do not
-	// establish physical isolation, which the operator must verify separately.
-	for _, name := range []string{"SSH_CLIENT", "SSH_TTY", "SSH_CONNECTION", "CI", "GITHUB_ACTIONS"} {
-		if os.Getenv(name) != "" {
-			return errors.New("use a local disconnected console, outside remote sessions and CI")
-		}
-	}
-	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	tty, err := local.Console()
 	if err != nil {
-		return refused
+		return err
 	}
 	defer tty.Close()
-	if !term.IsTerminal(int(tty.Fd())) {
-		return refused
-	}
-	fmt.Fprintln(tty, "Use only on a disconnected computer with no terminal recording or screen sharing.")
 	if args[0] == "prepare" {
-		code := newCode()
-		fmt.Fprintln(tty, "Write this code on paper. Keep it separate from all backup media. Never send it.")
-		for i := 0; i < len(code); i += 4 {
-			if _, err := fmt.Fprint(tty, code[i:i+4], " "); err != nil {
-				return refused
-			}
-		}
-		fmt.Fprintln(tty)
-		check, err := readCode(tty)
-		if err != nil || check != code {
-			return errors.New("codes did not match, no backup was created")
+		code, err := local.ConfirmCode(tty)
+		if err != nil {
+			return err
 		}
 		if err := prepare(args[1], code); err != nil {
 			return err
@@ -108,11 +68,11 @@ func run(args []string) error {
 	}
 	pub, err := trustedKey(args[1])
 	if err != nil {
-		return refused
+		return local.Refused
 	}
 	fmt.Fprintf(tty, "Expected Ed25519 public key (SHA-256 of raw bytes): %x\n", sha256.Sum256(pub))
 	if args[0] == "prove" {
-		code, err := readCode(tty)
+		code, err := local.ReadCode(tty)
 		if err != nil {
 			return err
 		}
@@ -126,7 +86,7 @@ func run(args []string) error {
 		fmt.Fprintf(tty, "Challenge digest: %s\n", digest)
 		fmt.Fprintln(tty, "Take the exchange directory to the recovery device. Return it here with the response within 30 minutes. Then press Enter.")
 		if _, err := bufio.NewReader(io.LimitReader(tty, 16)).ReadString('\n'); err != nil {
-			return refused
+			return local.Refused
 		}
 		return nil
 	}
