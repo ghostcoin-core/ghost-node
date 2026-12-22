@@ -60,12 +60,33 @@ reject "incorrect build metadata" "$helper" verify "$bin" "$os" "$other"
 
 # A different pin must reject both a clean source and a previously valid
 # executable. An invalid pin must stop before any build or fetch.
-cp "$helper" "$work/dashboard.sh"
-printf '%s\n' 0000000000000000000000000000000000000000 >"$work/dashboard-commit"
-reject "checkout does not match" "$work/dashboard.sh" build "$copy" "$work/bad" "$os" "$arch"
-reject "incorrect build metadata" "$work/dashboard.sh" verify "$bin" "$os" "$arch"
-printf '%s\n' "${pin:0:12}" >"$work/dashboard-commit"
-reject "full 40-character SHA" "$work/dashboard.sh" pin
+mkdir -p "$work/node/build"
+cp "$helper" "$here/release-go.sh" "$work/node/build/"
+cp "$here/../go.mod" "$work/node/"
+other_helper="$work/node/build/dashboard.sh"
+other_pin="$work/node/build/dashboard-commit"
+printf '%s\n' 0000000000000000000000000000000000000000 >"$other_pin"
+reject "checkout does not match" "$other_helper" build "$copy" "$work/bad" "$os" "$arch"
+reject "incorrect build metadata" "$other_helper" verify "$bin" "$os" "$arch"
+printf '%s\n' "${pin:0:12}" >"$other_pin"
+reject "full 40-character SHA" "$other_helper" pin
+
+# A minimum Go version is not a release pin. Require one exact compiler
+# patch level and verify the metadata of every packaged executable.
+selector="$work/node/build/release-go.sh"
+"$selector" check "$bin"
+test "$("$selector" version)" = "version=$(go env GOVERSION | sed 's/^go//')"
+printf 'module local.invalid/fixture\ngo 1.20\ntoolchain go1.21.1\n' >"$work/node/go.mod"
+test "$("$selector" version)" = version=1.21.1
+reject 'expected go1.21.1, found' "$selector" check
+printf 'toolchain go1.21.2\n' >>"$work/node/go.mod"
+reject "one exact release toolchain" "$selector" version
+printf 'go 1.21.1\n' >"$work/node/go.mod"
+reject "one exact release toolchain" "$selector" version
+printf 'toolchain go1.21\n' >"$work/node/go.mod"
+reject "one exact release toolchain" "$selector" version
+printf 'ordinary file\n' >"$work/plain"
+reject "expected $(go env GOVERSION)" "$here/release-go.sh" check "$work/plain"
 
 git -C "$src" worktree add --quiet --detach "$work/linked" "$pin"
 reject "standalone dashboard checkout" "$helper" build "$work/linked" "$work/bad" "$os" "$arch"

@@ -25,6 +25,7 @@ check_source() {
 verify() {
 	local file=$1
 	[[ -f $file && ! -L $file && ${file##*/} == "$exe" ]] || die "expected a regular $exe file"
+	"$here/release-go.sh" check "$file"
 	# Require each field exactly once. Reading build info also works for
 	# cross-compiled Windows and macOS executables.
 	go version -m "$file" | awk -F '\t' -v pin="$pin" -v os="$os" -v arch="$arch" '
@@ -82,6 +83,9 @@ if [[ $1 == verify ]]; then
 	verify "$2"
 	exit 0
 fi
+
+export GOTOOLCHAIN=local
+"$here/release-go.sh" check
 
 # The pinned dashboard uses only the standard library. Do not restore or
 # consult any host cache, fetch dependencies or select another toolchain.
