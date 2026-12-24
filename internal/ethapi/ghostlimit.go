@@ -64,14 +64,18 @@ func (e *limitError) ErrorCode() int { return -32005 }
 var (
 	errGhostReadRate = &limitError{"ghost read rate of this source exceeded"}
 	errGhostReadBusy = &limitError{"ghost reads busy"}
+	errEthReadRate   = &limitError{"eth read rate of this source exceeded"}
+	errEthReadBusy   = &limitError{"eth reads busy"}
 )
 
 // ghostReadLimiter is the limit shared by the ghost namespace reads: a
 // weighted count of units in flight and a rate for each source.
 type ghostReadLimiter struct {
-	units *semaphore.Weighted
-	max   int64
-	wait  time.Duration
+	units   *semaphore.Weighted
+	max     int64
+	wait    time.Duration
+	rateErr error
+	busyErr error
 
 	mu      sync.Mutex
 	rate    float64
@@ -95,6 +99,8 @@ func newGhostReadLimiter(units int64, rate, burst float64, wait time.Duration, s
 		units:   semaphore.NewWeighted(units),
 		max:     units,
 		wait:    wait,
+		rateErr: errGhostReadRate,
+		busyErr: errGhostReadBusy,
 		rate:    rate,
 		burst:   burst,
 		now:     now,
@@ -114,6 +120,36 @@ const (
 )
 
 var ghostRestoreReads = newGhostReadLimiter(ghostRestoreUnits, ghostRestoreRate, ghostRestoreBurst, ghostReadWait, ghostReadSources, nil)
+
+// ethReads is a dedicated limiter for heavy standard eth_* read and execution
+// calls (eth_call, eth_estimateGas, eth_createAccessList, eth_getProof,
+// eth_getBlockReceipts, eth_getLogs) so abusive callers cannot saturate a
+// public node or starve ghost_* reads.
+const (
+	ethReadUnits = 12
+	ethReadRate  = 32
+	ethReadBurst = 64
+)
+
+var ethReads = &ghostReadLimiter{
+	units:   semaphore.NewWeighted(ethReadUnits),
+	max:     ethReadUnits,
+	wait:    ghostReadWait,
+	rateErr: errEthReadRate,
+	busyErr: errEthReadBusy,
+	rate:    ethReadRate,
+	burst:   ethReadBurst,
+	now:     time.Now,
+	sources: lru.NewBasicLRU[string, *sourceRate](ghostReadSources),
+}
+
+// AcquireEthRead reserves cost units from the standard eth_* read limiter.
+// HTTP and WebSocket callers are rate-limited per source in addition to the
+// global concurrency semaphore; IPC and in-process callers skip per-source
+// rate limiting.
+func AcquireEthRead(ctx context.Context, cost int64) (func(), error) {
+	return ethReads.acquire(ctx, cost)
+}
 
 // reserve takes cost tokens of a source's rate and returns how long the read
 // must wait for them; false when that is longer than the limiter's wait, and
@@ -152,7 +188,7 @@ func (l *ghostReadLimiter) acquire(ctx context.Context, cost int64) (func(), err
 	if info := rpc.PeerInfoFromContext(ctx); info.Transport == "http" || info.Transport == "ws" {
 		delay, ok := l.reserve(rpcSource(info), float64(cost))
 		if !ok {
-			return nil, errGhostReadRate
+			return nil, l.rateErr
 		}
 		if delay > 0 {
 			t := time.NewTimer(delay)
@@ -170,7 +206,7 @@ func (l *ghostReadLimiter) acquire(ctx context.Context, cost int64) (func(), err
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errGhostReadBusy
+		return nil, l.busyErr
 	}
 	return func() { l.units.Release(cost) }, nil
 }

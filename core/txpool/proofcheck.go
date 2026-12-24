@@ -298,7 +298,7 @@ func (g *ProofGate) Check(origin SigOrigin, head common.Hash, number uint64, fro
 		g.passed.Add(hash, struct{}{})
 		g.mu.Unlock()
 		return nil
-	case errors.Is(err, ghostpriv.ErrNoVerifier), errors.Is(err, ghostpriv.ErrStatementUnsupported), errors.Is(err, ghostpriv.ErrPreimageDomain):
+	case errors.Is(err, ghostpriv.ErrNoVerifier), errors.Is(err, ghostpriv.ErrStatementUnsupported), errors.Is(err, ghostpriv.ErrPreimageDomain), errors.Is(err, ghostpriv.ErrVerifierPanic):
 		return fmt.Errorf("%w: %w", ErrProofUnsupported, err)
 	}
 	g.mu.Lock()

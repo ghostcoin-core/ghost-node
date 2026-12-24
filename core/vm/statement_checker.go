@@ -114,7 +114,7 @@ func (evm *EVM) callStatementChecker(op OpCode, caller ContractRef, input []byte
 		return uintWord(1), gas, nil
 	case errors.Is(verr, ghostpriv.ErrPreimageInput), errors.Is(verr, ghostpriv.ErrPreimageDomain):
 		return nil, gas, ErrExecutionReverted
-	case errors.Is(verr, ghostpriv.ErrNoVerifier), errors.Is(verr, ghostpriv.ErrStatementUnsupported):
+	case errors.Is(verr, ghostpriv.ErrNoVerifier), errors.Is(verr, ghostpriv.ErrStatementUnsupported), errors.Is(verr, ghostpriv.ErrVerifierPanic):
 		// Fail closed: no answer, and the transaction is invalid here.
 		if evm.unverifiable == nil {
 			evm.unverifiable = fmt.Errorf("%w: %w", ErrStatementUnverifiable, verr)

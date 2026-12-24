@@ -34,8 +34,9 @@ type Filter struct {
 	addresses []common.Address
 	topics    [][]common.Hash
 
-	block      *common.Hash // Block hash if filtering a single block
-	begin, end int64        // Range interval if filtering multiple blocks
+	block         *common.Hash // Block hash if filtering a single block
+	begin, end    int64        // Range interval if filtering multiple blocks
+	maxBlockRange int64        // Inclusive block-span ceiling (0 disables)
 
 	matcher *bloombits.Matcher
 }
@@ -69,6 +70,7 @@ func (sys *FilterSystem) NewRangeFilter(begin, end int64, addresses []common.Add
 	filter.matcher = bloombits.NewMatcher(size, filters)
 	filter.begin = begin
 	filter.end = end
+	filter.maxBlockRange = maxLogBlockRange
 
 	return filter
 }
@@ -104,7 +106,14 @@ func (f *Filter) Logs(ctx context.Context) ([]*types.Log, error) {
 		if header == nil {
 			return nil, errUnknownBlock
 		}
-		return f.blockLogs(ctx, header)
+		logs, err := f.blockLogs(ctx, header)
+		if err != nil {
+			return nil, err
+		}
+		if len(logs) > maxLogResults {
+			return nil, errExceedMaxLogResults
+		}
+		return logs, nil
 	}
 
 	var (
@@ -119,7 +128,11 @@ func (f *Filter) Logs(ctx context.Context) ([]*types.Log, error) {
 
 	// Short-cut if all we care about is pending logs
 	if beginPending && endPending {
-		return f.pendingLogs(), nil
+		logs := f.pendingLogs()
+		if len(logs) > maxLogResults {
+			return nil, errExceedMaxLogResults
+		}
+		return logs, nil
 	}
 
 	resolveSpecial := func(number int64) (int64, error) {
@@ -156,12 +169,36 @@ func (f *Filter) Logs(ctx context.Context) ([]*types.Log, error) {
 	if f.end, err = resolveSpecial(f.end); err != nil {
 		return nil, err
 	}
+	if f.begin < 0 || f.end < 0 {
+		return nil, errInvalidBlockRange
+	}
+	if f.maxBlockRange > 0 && f.end >= f.begin && f.end-f.begin >= f.maxBlockRange {
+		return nil, errExceedMaxBlockRange
+	}
 
-	logChan, errChan := f.rangeLogsAsync(ctx)
+	scanCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	logChan, errChan := f.rangeLogsAsync(scanCtx)
 	var logs []*types.Log
 	for {
 		select {
 		case log := <-logChan:
+			if len(logs) >= maxLogResults {
+				cancel()
+				for logChan != nil || errChan != nil {
+					select {
+					case _, ok := <-logChan:
+						if !ok {
+							logChan = nil
+						}
+					case _, ok := <-errChan:
+						if !ok {
+							errChan = nil
+						}
+					}
+				}
+				return nil, errExceedMaxLogResults
+			}
 			logs = append(logs, log)
 		case err := <-errChan:
 			if err != nil {
@@ -171,6 +208,9 @@ func (f *Filter) Logs(ctx context.Context) ([]*types.Log, error) {
 			// Append the pending ones
 			if endPending {
 				pendingLogs := f.pendingLogs()
+				if len(logs)+len(pendingLogs) > maxLogResults {
+					return nil, errExceedMaxLogResults
+				}
 				logs = append(logs, pendingLogs...)
 			}
 			return logs, nil
@@ -256,7 +296,11 @@ func (f *Filter) indexedLogs(ctx context.Context, end uint64, logChan chan *type
 				return err
 			}
 			for _, log := range found {
-				logChan <- log
+				select {
+				case logChan <- log:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
 			}
 
 		case <-ctx.Done():
@@ -269,6 +313,9 @@ func (f *Filter) indexedLogs(ctx context.Context, end uint64, logChan chan *type
 // iteration and bloom matching.
 func (f *Filter) unindexedLogs(ctx context.Context, end uint64, logChan chan *types.Log) error {
 	for ; f.begin <= int64(end); f.begin++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		header, err := f.sys.backend.HeaderByNumber(ctx, rpc.BlockNumber(f.begin))
 		if header == nil || err != nil {
 			return err

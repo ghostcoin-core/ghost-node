@@ -567,3 +567,37 @@ func TestProofGateSharesOfSendersAndPeers(t *testing.T) {
 	}
 	uncharged(g.Check(SigFromRPC, h6, 40, newSender(), tx(good)), ErrProofBusy, "RPC check past the head's checks")
 }
+
+type panickingGateVerifier struct{}
+
+func (panickingGateVerifier) VerifiesPreimage() bool { return true }
+func (panickingGateVerifier) VerifyReveal(*ghostpriv.VerifyInputs, []byte) error {
+	return ghostpriv.ErrVerifierPanic
+}
+
+// TestProofGateVerifierPanicDoesNotPenalizeSenderOrPeer checks that a local
+// verifier panic is treated as ErrProofUnsupported: the tx is not cached as a
+// bad proof, the sender is not barred, and the peer is not charged.
+func TestProofGateVerifierPanicDoesNotPenalizeSenderOrPeer(t *testing.T) {
+	g := NewProofGate(gateChainID, gateGenesis, panickingGateVerifier{})
+	to := gatePolicy
+	good := gateInput(t, gatePolicy, true)
+	tx := gateTx(1, &to, nil, good)
+	sender := newSender()
+
+	err := g.Check(SigFromPeer, common.Hash{0xaa}, 10, sender, tx)
+	if !errors.Is(err, ErrProofUnsupported) || !errors.Is(err, ghostpriv.ErrVerifierPanic) {
+		t.Fatalf("verifier panic error = %v, want ErrProofUnsupported wrapping ErrVerifierPanic", err)
+	}
+	if ProofCharged(err) {
+		t.Fatalf("verifier panic must not be charged to peer: %v", err)
+	}
+	if g.Rejected(tx.Hash()) {
+		t.Fatal("verifier panic must not cache transaction as a failed proof")
+	}
+	// Sender must not be barred on a subsequent check.
+	err2 := g.Check(SigFromPeer, common.Hash{0xab}, 11, sender, gateTx(2, &to, nil, good))
+	if errors.Is(err2, ErrProofSenderBarred) {
+		t.Fatalf("sender was barred after local verifier panic: %v", err2)
+	}
+}

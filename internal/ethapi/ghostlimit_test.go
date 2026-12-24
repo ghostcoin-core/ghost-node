@@ -31,6 +31,7 @@ import (
 	"github.com/cloudflare/circl/sign/mldsa/mldsa44"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/common/lru"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/ghosttree"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -38,6 +39,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
+	"golang.org/x/sync/semaphore"
 )
 
 func TestRPCSourceIsTheClientAddress(t *testing.T) {
@@ -432,4 +434,69 @@ func TestRPCStarkSubmitRateLimitIsPerSource(t *testing.T) {
 	if _, err := SubmitTransaction(context.Background(), backend, tx); err != errSigcheckVerified {
 		t.Fatalf("in-process caller unexpectedly rate-limited: %v", err)
 	}
+}
+
+func TestEthReadLimiterThrottlesHTTPAndIsolatesGhostReads(t *testing.T) {
+	savedEth := ethReads
+	savedGhost := ghostReads
+	now := time.Unix(1_700_000_000, 0)
+	ethReads = &ghostReadLimiter{
+		units:   semaphore.NewWeighted(8),
+		max:     8,
+		wait:    20 * time.Millisecond,
+		rateErr: errEthReadRate,
+		busyErr: errEthReadBusy,
+		rate:    4,
+		burst:   8,
+		now:     func() time.Time { return now },
+		sources: lru.NewBasicLRU[string, *sourceRate](16),
+	}
+	ghostReads = newGhostReadLimiter(1, 1000, 1000, 20*time.Millisecond, 16, nil)
+	defer func() {
+		ethReads = savedEth
+		ghostReads = savedGhost
+	}()
+
+	// Two heavy calls (cost 4 each) exhaust the 8-unit burst for one HTTP IP.
+	ctx := httpPeer(t, "127.0.0.1:4000", "198.51.100.1, 203.0.113.5")
+	rel1, err := AcquireEthRead(ctx, 4)
+	if err != nil {
+		t.Fatalf("first eth read refused: %v", err)
+	}
+	rel1()
+	rel2, err := AcquireEthRead(ctx, 4)
+	if err != nil {
+		t.Fatalf("second eth read refused: %v", err)
+	}
+	rel2()
+
+	// Spoofing an earlier X-Forwarded-For entry cannot reset the proxy-appended IP's bucket.
+	spoofed := httpPeer(t, "127.0.0.1:4001", "192.0.2.99, 203.0.113.5")
+	if _, err := AcquireEthRead(spoofed, 4); !errors.Is(err, errEthReadRate) {
+		t.Fatalf("spoofed X-Forwarded-For bypassed eth rate limit: got %v, want %v", err, errEthReadRate)
+	}
+
+	// Trailing empty X-Forwarded-For falls back to loopback instead of trusting an earlier spoofed IP.
+	var trailing rpc.PeerInfo
+	trailing.Transport = "http"
+	trailing.RemoteAddr = "127.0.0.1:4002"
+	trailing.HTTP.ForwardedFor = "198.51.100.42, "
+	if got := rpcSource(trailing); got != "127.0.0.1" {
+		t.Fatalf("trailing empty X-Forwarded-For resolved to %q, want 127.0.0.1", got)
+	}
+
+	// Saturating ethReads concurrency units must not starve ghostReads.
+	hold, err := AcquireEthRead(context.Background(), 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold()
+	if _, err := AcquireEthRead(context.Background(), 1); !errors.Is(err, errEthReadBusy) {
+		t.Fatalf("expected ethReads busy error, got %v", err)
+	}
+	grel, err := ghostReads.acquire(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("ghostReads starved when ethReads was saturated: %v", err)
+	}
+	grel()
 }
