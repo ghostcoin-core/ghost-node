@@ -207,3 +207,103 @@ func TestLogFilterRangeCheck(t *testing.T) {
 		}
 	}
 }
+
+// TestGetLogsBlockRangeCap checks that eth_getLogs and eth_newFilter refuse
+// ranges exceeding maxLogBlockRange blocks, including when toBlock is "latest".
+func TestGetLogsBlockRangeCap(t *testing.T) {
+	t.Parallel()
+
+	var (
+		db        = rawdb.NewMemoryDatabase()
+		_, sys    = newTestFilterSystem(t, db, Config{})
+		api       = NewFilterAPI(sys, false)
+		addresses = []common.Address{common.HexToAddress("0x2222222222222222222222222222222222222222")}
+	)
+	writeTestHeaders(db, maxLogBlockRange+5)
+
+	// Exactly maxLogBlockRange inclusive blocks (0..maxLogBlockRange-1) succeeds.
+	if _, err := api.GetLogs(context.Background(), FilterCriteria{
+		FromBlock: big.NewInt(0),
+		ToBlock:   big.NewInt(maxLogBlockRange - 1),
+		Addresses: addresses,
+	}); err != nil {
+		t.Fatalf("range of exactly %d blocks failed: %v", maxLogBlockRange, err)
+	}
+
+	// One block past the cap (0..maxLogBlockRange = maxLogBlockRange+1 blocks) is refused,
+	// both explicitly and via "latest".
+	if _, err := api.GetLogs(context.Background(), FilterCriteria{
+		FromBlock: big.NewInt(0),
+		ToBlock:   big.NewInt(maxLogBlockRange),
+		Addresses: addresses,
+	}); !errors.Is(err, errExceedMaxBlockRange) {
+		t.Fatalf("explicit oversized range: got %v, want %v", err, errExceedMaxBlockRange)
+	}
+	if _, err := api.GetLogs(context.Background(), FilterCriteria{
+		FromBlock: big.NewInt(0),
+		ToBlock:   big.NewInt(rpc.LatestBlockNumber.Int64()),
+		Addresses: addresses,
+	}); !errors.Is(err, errExceedMaxBlockRange) {
+		t.Fatalf("0..latest oversized range: got %v, want %v", err, errExceedMaxBlockRange)
+	}
+	if id, err := api.NewFilter(FilterCriteria{
+		FromBlock: big.NewInt(0),
+		ToBlock:   big.NewInt(maxLogBlockRange),
+		Addresses: addresses,
+	}); !errors.Is(err, errExceedMaxBlockRange) {
+		if err == nil {
+			api.UninstallFilter(id)
+		}
+		t.Fatalf("NewFilter oversized range: got %v, want %v", err, errExceedMaxBlockRange)
+	}
+}
+
+// TestNewFilterActiveLimit checks that FilterAPI caps concurrent installed
+// filters across all polling filter constructors so an abusive RPC caller
+// cannot allocate unbounded filters.
+func TestNewFilterActiveLimit(t *testing.T) {
+	t.Parallel()
+
+	var (
+		db     = rawdb.NewMemoryDatabase()
+		_, sys = newTestFilterSystem(t, db, Config{})
+		api    = NewFilterAPI(sys, false)
+	)
+	ids := make([]rpc.ID, 0, maxActiveFilters)
+	defer func() {
+		for _, id := range ids {
+			api.UninstallFilter(id)
+		}
+	}()
+	for i := 0; i < maxActiveFilters; i++ {
+		id, err := api.NewFilter(FilterCriteria{})
+		if err != nil {
+			t.Fatalf("filter %d failed unexpectedly: %v", i, err)
+		}
+		ids = append(ids, id)
+	}
+	if id, err := api.NewFilter(FilterCriteria{}); !errors.Is(err, errExceedMaxFilters) {
+		if err == nil {
+			api.UninstallFilter(id)
+		}
+		t.Fatalf("NewFilter past maxActiveFilters: got %v, want %v", err, errExceedMaxFilters)
+	}
+	if id, err := api.NewBlockFilter(); !errors.Is(err, errExceedMaxFilters) {
+		if err == nil {
+			api.UninstallFilter(id)
+		}
+		t.Fatalf("NewBlockFilter past maxActiveFilters: got %v, want %v", err, errExceedMaxFilters)
+	}
+	if id, err := api.NewSideBlockFilter(); !errors.Is(err, errExceedMaxFilters) {
+		if err == nil {
+			api.UninstallFilter(id)
+		}
+		t.Fatalf("NewSideBlockFilter past maxActiveFilters: got %v, want %v", err, errExceedMaxFilters)
+	}
+	if id, err := api.NewPendingTransactionFilter(nil); !errors.Is(err, errExceedMaxFilters) {
+		if err == nil {
+			api.UninstallFilter(id)
+		}
+		t.Fatalf("NewPendingTransactionFilter past maxActiveFilters: got %v, want %v", err, errExceedMaxFilters)
+	}
+}

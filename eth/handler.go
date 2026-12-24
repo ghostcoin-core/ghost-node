@@ -166,6 +166,11 @@ type handler struct {
 	// through sigDropPeer.
 	proofPeers *txpool.ProofPeers
 
+	// peerBans tracks invalid-signature strikes and timed bans by peer ID and
+	// non-loopback network subnet so misbehaving peers cannot reconnect in a
+	// tight loop to burn verification CPU.
+	peerBans *peerBanTracker
+
 	// channels for fetcher, syncer, txsyncLoop
 	quitSync chan struct{}
 
@@ -198,6 +203,7 @@ func newHandler(config *handlerConfig) (*handler, error) {
 		handlerStartCh: make(chan struct{}),
 		sigBudgets:     txpool.NewSigBudgets(ghost.SigPeerBudget, sigBudgetPeers, nil),
 		proofPeers:     txpool.NewProofPeers(sigBudgetPeers),
+		peerBans:       newPeerBanTracker(sigBudgetPeers, nil),
 	}
 	h.sigDropPeer = h.removePeer
 	if config.Sync == downloader.FullSync {
@@ -415,11 +421,21 @@ func (h *handler) addTxsFromPeer(peer string, txs []*types.Transaction) []error 
 			}
 		}
 	}
-	if failed {
-		log.Debug("Dropping peer for a failed transaction signature", "peer", peer)
-		h.sigDropPeer(peer)
-	} else if drop {
-		log.Debug("Dropping peer at the failed proof limit", "peer", peer, "limit", ghost.ProofFailLimit)
+	if failed || drop {
+		var subnet string
+		if ep := h.peers.peer(peer); ep != nil {
+			subnet = peerSubnet(ep.Peer)
+		}
+		if drop {
+			h.peerBans.RecordProofDrop(peer, subnet)
+			log.Debug("Banning peer at the failed proof limit", "peer", peer, "limit", ghost.ProofFailLimit)
+		} else if failed {
+			if h.peerBans.RecordInvalidSig(peer, subnet) {
+				log.Debug("Banning peer for repeated invalid transaction signatures", "peer", peer)
+			} else {
+				log.Debug("Dropping peer for a failed transaction signature", "peer", peer)
+			}
+		}
 		h.sigDropPeer(peer)
 	}
 	return errs
@@ -487,6 +503,10 @@ func (h *handler) runEthPeer(peer *eth.Peer, handler eth.Handler) error {
 	if err != nil {
 		peer.Log().Error("Snapshot extension barrier failed", "err", err)
 		return err
+	}
+	if !peer.Peer.Info().Network.Trusted && h.peerBans.IsBanned(peer.ID(), peerSubnet(peer)) {
+		peer.Log().Debug("Refusing banned Ethereum peer", "peer", peer.ID())
+		return p2p.DiscUselessPeer
 	}
 
 	// Execute the Ethereum handshake

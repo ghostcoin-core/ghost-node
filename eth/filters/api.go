@@ -34,13 +34,16 @@ import (
 )
 
 var (
-	errInvalidTopic       = errors.New("invalid topic(s)")
-	errFilterNotFound     = errors.New("filter not found")
-	errInvalidBlockRange  = errors.New("invalid block range params")
-	errUnknownBlock       = errors.New("unknown block")
-	errBlockHashWithRange = errors.New("can't specify fromBlock/toBlock with blockHash")
-	errExceedMaxTopics    = errors.New("exceed max topics")
-	errExceedMaxAddresses = errors.New("exceed max addresses")
+	errInvalidTopic        = errors.New("invalid topic(s)")
+	errFilterNotFound      = errors.New("filter not found")
+	errInvalidBlockRange   = errors.New("invalid block range params")
+	errUnknownBlock        = errors.New("unknown block")
+	errBlockHashWithRange  = errors.New("can't specify fromBlock/toBlock with blockHash")
+	errExceedMaxTopics     = errors.New("exceed max topics")
+	errExceedMaxAddresses  = errors.New("exceed max addresses")
+	errExceedMaxBlockRange = errors.New("block range exceeds maximum of 2000 blocks")
+	errExceedMaxLogResults = errors.New("query returned more than 10000 results")
+	errExceedMaxFilters    = errors.New("exceed max active filters")
 )
 
 const (
@@ -52,6 +55,17 @@ const (
 
 	// The maximum number of addresses allowed in a filter criteria
 	maxAddresses = 1000
+
+	// maxLogBlockRange bounds the inclusive block span of one eth_getLogs or
+	// eth_getFilterLogs query so a public node cannot be forced to scan the
+	// whole chain in a single call.
+	maxLogBlockRange = 2000
+
+	// maxLogResults caps the total logs returned by a single range query.
+	maxLogResults = 10_000
+
+	// maxActiveFilters caps concurrent RPC filters held by one FilterAPI.
+	maxActiveFilters = 256
 )
 
 // filter is a helper struct that holds meta information over the filter type
@@ -125,13 +139,25 @@ func (api *FilterAPI) timeoutLoop(timeout time.Duration) {
 //
 // It is part of the filter package because this filter can be used through the
 // `eth_getFilterChanges` polling method that is also used for log filters.
-func (api *FilterAPI) NewPendingTransactionFilter(fullTx *bool) rpc.ID {
+func (api *FilterAPI) NewPendingTransactionFilter(fullTx *bool) (rpc.ID, error) {
+	api.filtersMu.Lock()
+	if len(api.filters) >= maxActiveFilters {
+		api.filtersMu.Unlock()
+		return "", errExceedMaxFilters
+	}
+	api.filtersMu.Unlock()
+
 	var (
 		pendingTxs   = make(chan []*types.Transaction)
 		pendingTxSub = api.events.SubscribePendingTxs(pendingTxs)
 	)
 
 	api.filtersMu.Lock()
+	if len(api.filters) >= maxActiveFilters {
+		api.filtersMu.Unlock()
+		pendingTxSub.Unsubscribe()
+		return "", errExceedMaxFilters
+	}
 	api.filters[pendingTxSub.ID] = &filter{typ: PendingTransactionsSubscription, fullTx: fullTx != nil && *fullTx, deadline: time.NewTimer(api.timeout), txs: make([]*types.Transaction, 0), s: pendingTxSub}
 	api.filtersMu.Unlock()
 
@@ -153,7 +179,7 @@ func (api *FilterAPI) NewPendingTransactionFilter(fullTx *bool) rpc.ID {
 		}
 	}()
 
-	return pendingTxSub.ID
+	return pendingTxSub.ID, nil
 }
 
 // NewPendingTransactions creates a subscription that is triggered each time a
@@ -201,13 +227,25 @@ func (api *FilterAPI) NewPendingTransactions(ctx context.Context, fullTx *bool) 
 
 // NewBlockFilter creates a filter that fetches blocks that are imported into the chain.
 // It is part of the filter package since polling goes with eth_getFilterChanges.
-func (api *FilterAPI) NewBlockFilter() rpc.ID {
+func (api *FilterAPI) NewBlockFilter() (rpc.ID, error) {
+	api.filtersMu.Lock()
+	if len(api.filters) >= maxActiveFilters {
+		api.filtersMu.Unlock()
+		return "", errExceedMaxFilters
+	}
+	api.filtersMu.Unlock()
+
 	var (
 		headers   = make(chan *types.Header)
 		headerSub = api.events.SubscribeNewHeads(headers)
 	)
 
 	api.filtersMu.Lock()
+	if len(api.filters) >= maxActiveFilters {
+		api.filtersMu.Unlock()
+		headerSub.Unsubscribe()
+		return "", errExceedMaxFilters
+	}
 	api.filters[headerSub.ID] = &filter{typ: BlocksSubscription, deadline: time.NewTimer(api.timeout), hashes: make([]common.Hash, 0), s: headerSub}
 	api.filtersMu.Unlock()
 
@@ -229,18 +267,30 @@ func (api *FilterAPI) NewBlockFilter() rpc.ID {
 		}
 	}()
 
-	return headerSub.ID
+	return headerSub.ID, nil
 }
 
 // NewSideBlockFilter creates a filter that fetches blocks that are imported into the chain with a non-canonical status.
 // It is part of the filter package since polling goes with eth_getFilterChanges.
-func (api *FilterAPI) NewSideBlockFilter() rpc.ID {
+func (api *FilterAPI) NewSideBlockFilter() (rpc.ID, error) {
+	api.filtersMu.Lock()
+	if len(api.filters) >= maxActiveFilters {
+		api.filtersMu.Unlock()
+		return "", errExceedMaxFilters
+	}
+	api.filtersMu.Unlock()
+
 	var (
 		headers   = make(chan *types.Header)
 		headerSub = api.events.SubscribeNewSideHeads(headers)
 	)
 
 	api.filtersMu.Lock()
+	if len(api.filters) >= maxActiveFilters {
+		api.filtersMu.Unlock()
+		headerSub.Unsubscribe()
+		return "", errExceedMaxFilters
+	}
 	api.filters[headerSub.ID] = &filter{typ: SideBlocksSubscription, deadline: time.NewTimer(api.timeout), hashes: make([]common.Hash, 0), s: headerSub}
 	api.filtersMu.Unlock()
 
@@ -262,7 +312,7 @@ func (api *FilterAPI) NewSideBlockFilter() rpc.ID {
 		}
 	}()
 
-	return headerSub.ID
+	return headerSub.ID, nil
 }
 
 // NewHeads send a notification each time a new (header) block is appended to the chain.
@@ -376,6 +426,19 @@ type FilterCriteria ethereum.FilterQuery
 //
 // In case "fromBlock" > "toBlock" an error is returned.
 func (api *FilterAPI) NewFilter(crit FilterCriteria) (rpc.ID, error) {
+	if crit.FromBlock != nil && crit.ToBlock != nil && crit.FromBlock.Sign() >= 0 && crit.ToBlock.Sign() >= 0 {
+		diff := new(big.Int).Sub(crit.ToBlock, crit.FromBlock)
+		if diff.Sign() >= 0 && diff.Cmp(big.NewInt(maxLogBlockRange)) >= 0 {
+			return "", errExceedMaxBlockRange
+		}
+	}
+	api.filtersMu.Lock()
+	if len(api.filters) >= maxActiveFilters {
+		api.filtersMu.Unlock()
+		return "", errExceedMaxFilters
+	}
+	api.filtersMu.Unlock()
+
 	logs := make(chan []*types.Log)
 	logsSub, err := api.events.SubscribeLogs(ethereum.FilterQuery(crit), logs)
 	if err != nil {
@@ -383,6 +446,11 @@ func (api *FilterAPI) NewFilter(crit FilterCriteria) (rpc.ID, error) {
 	}
 
 	api.filtersMu.Lock()
+	if len(api.filters) >= maxActiveFilters {
+		api.filtersMu.Unlock()
+		logsSub.Unsubscribe()
+		return "", errExceedMaxFilters
+	}
 	api.filters[logsSub.ID] = &filter{typ: LogsSubscription, crit: crit, deadline: time.NewTimer(api.timeout), logs: make([]*types.Log, 0), s: logsSub}
 	api.filtersMu.Unlock()
 
@@ -415,6 +483,11 @@ func (api *FilterAPI) GetLogs(ctx context.Context, crit FilterCriteria) ([]*type
 	if len(crit.Addresses) > maxAddresses {
 		return nil, errExceedMaxAddresses
 	}
+	release, err := ethapi.AcquireEthRead(ctx, 4)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	var filter *Filter
 	if crit.BlockHash != nil {
@@ -467,6 +540,12 @@ func (api *FilterAPI) UninstallFilter(id rpc.ID) bool {
 // GetFilterLogs returns the logs for the filter with the given id.
 // If the filter could not be found an empty array of logs is returned.
 func (api *FilterAPI) GetFilterLogs(ctx context.Context, id rpc.ID) ([]*types.Log, error) {
+	release, err := ethapi.AcquireEthRead(ctx, 4)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	api.filtersMu.Lock()
 	f, found := api.filters[id]
 	api.filtersMu.Unlock()

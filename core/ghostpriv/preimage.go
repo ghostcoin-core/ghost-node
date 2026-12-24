@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/ghosttree"
@@ -75,6 +76,11 @@ var (
 	// ErrPreimageProof is returned, wrapping the verifier's answer, for a
 	// proof the verifier checked and did not accept.
 	ErrPreimageProof = errors.New("statement proof rejected")
+
+	// ErrVerifierPanic is returned when the proof verifier panics instead of
+	// answering accepted or rejected; callers treat the statement as
+	// unverifiable.
+	ErrVerifierPanic = errors.New("proof verifier panicked")
 )
 
 // Preimage is a decoded statement checker input: the KNOW_PREIMAGE_v1
@@ -198,6 +204,9 @@ func VerifyPreimage(v Verifier, chainID uint64, genesis common.Hash, policy comm
 	if err := v.VerifyReveal(p.VerifyInputs(chainID, genesis, policy), p.Proof); err != nil {
 		if errors.Is(err, ErrNoVerifier) || errors.Is(err, ErrStatementUnsupported) {
 			return err
+		}
+		if errors.Is(err, ErrVerifierPanic) || strings.Contains(err.Error(), "verifier panicked") {
+			return fmt.Errorf("%w: %w", ErrVerifierPanic, err)
 		}
 		return fmt.Errorf("%w: %w", ErrPreimageProof, err)
 	}

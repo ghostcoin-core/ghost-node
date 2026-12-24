@@ -202,6 +202,13 @@ func (unlinkedVerifier) VerifyReveal(*ghostpriv.VerifyInputs, []byte) error {
 
 func (unlinkedVerifier) VerifiesPreimage() bool { return true }
 
+// panickingVerifier simulates a verifier panic, either via ErrVerifierPanic
+// or via the status text returned by the C verifier bridge.
+type panickingVerifier struct{ err error }
+
+func (v panickingVerifier) VerifyReveal(*ghostpriv.VerifyInputs, []byte) error { return v.err }
+func (panickingVerifier) VerifiesPreimage() bool                               { return true }
+
 // TestStatementCheckerFailsClosedWhenUnverifiable checks that a node that
 // cannot verify the statement gives no answer, where a verifying node
 // answers 1 to the same valid proof: the call fails with no return data and
@@ -222,6 +229,8 @@ func TestStatementCheckerFailsClosedWhenUnverifiable(t *testing.T) {
 	for name, v := range map[string]ghostpriv.Verifier{
 		"no proof system for it": preimagelessVerifier{},
 		"no proof verifier":      unlinkedVerifier{},
+		"verifier panic error":   panickingVerifier{err: ghostpriv.ErrVerifierPanic},
+		"verifier panic status":  panickingVerifier{err: errors.New("proof rejected: verifier panicked")},
 		"the build's default":    nil,
 	} {
 		t.Run(name, func(t *testing.T) {

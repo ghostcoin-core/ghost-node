@@ -97,10 +97,14 @@ func BenchmarkFilters(b *testing.B) {
 	b.ResetTimer()
 
 	filter := sys.NewRangeFilter(0, -1, []common.Address{addr1, addr2, addr3, addr4}, nil)
+	filter.maxBlockRange = 0
 
 	for i := 0; i < b.N; i++ {
 		filter.begin = 0
-		logs, _ := filter.Logs(context.Background())
+		logs, err := filter.Logs(context.Background())
+		if err != nil {
+			b.Fatal("unexpected error:", err)
+		}
 		if len(logs) != 4 {
 			b.Fatal("expected 4 logs, got", len(logs))
 		}
