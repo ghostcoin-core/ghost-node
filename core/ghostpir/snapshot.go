@@ -257,7 +257,7 @@ func buildSnapshotAt(h *ghosttree.History, anchor *types.Header, st ghosttree.St
 	if err != nil {
 		return nil, err
 	}
-	hints, err := BuildHintTables(h, hash)
+	hints, err := snapshotHints(h, dbs)
 	if err != nil {
 		return nil, err
 	}
@@ -333,6 +333,32 @@ func buildSnapshotAt(h *ghosttree.History, anchor *types.Header, st ghosttree.St
 	}
 	snap.elapsed = time.Since(start)
 	return snap, nil
+}
+
+// snapshotHints takes the tags from the notes already checked and packed by
+// BuildDatabases. Recheck each tree at the canonical anchor, without reading
+// all of its pages a second time.
+func snapshotHints(h *ghosttree.History, dbs *Databases) ([]*HintTable, error) {
+	out := make([]*HintTable, 0, len(dbs.Notes))
+	for _, set := range dbs.Notes {
+		roots, err := h.PageRoots(set.Kind, set.TreeIndex, dbs.Anchor)
+		if err != nil {
+			return nil, err
+		}
+		if ghosttree.RootFromPageRoots(set.Kind, roots) != set.Root {
+			return nil, fmt.Errorf("%w: %v tree %d changed while building hints", ErrTreeHistory, set.Kind, set.TreeIndex)
+		}
+		tags := make([][ghosttree.TagBytes]byte, len(set.Records))
+		for i, note := range set.Records {
+			copy(tags[i][:], note[common.HashLength:])
+		}
+		t, err := NewHintTable(set.Kind, set.TreeIndex, tags)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, nil
 }
 
 // Snapshotter keeps the snapshot of a node's canonical head: it rebuilds it

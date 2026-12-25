@@ -194,10 +194,20 @@ func (s *stored) encode() []byte {
 // decodeStored decodes a stored record of either length: without a salt, or
 // with the salt after the note.
 func decodeStored(enc []byte) (*stored, error) {
-	if len(enc) != storedSize && len(enc) != storedSaltedSize {
-		return nil, fmt.Errorf("%w: record of %d bytes", ErrCorruptHistory, len(enc))
+	s, err := storedValue(enc)
+	if err != nil {
+		return nil, err
 	}
-	s := &stored{number: binary.BigEndian.Uint64(enc)}
+	return &s, nil
+}
+
+// storedValue lets readers that consume the fields immediately keep the
+// decoded record on the stack. A salt still belongs to its own entry.
+func storedValue(enc []byte) (stored, error) {
+	if len(enc) != storedSize && len(enc) != storedSaltedSize {
+		return stored{}, fmt.Errorf("%w: record of %d bytes", ErrCorruptHistory, len(enc))
+	}
+	s := stored{number: binary.BigEndian.Uint64(enc)}
 	copy(s.leaf[:], enc[8:])
 	copy(s.note[:], enc[8+common.HashLength:storedSize])
 	if len(enc) == storedSaltedSize {
@@ -248,9 +258,13 @@ func decodeBlock(enc []byte) (uint64, []slot, error) {
 	return number, slots, nil
 }
 
+func (h *History) encoded(s slot) ([]byte, error) {
+	return rawdb.ReadGhostTreeLeaf(h.db, uint8(s.kind), s.treeIndex, s.position)
+}
+
 // read returns the stored record at a slot, nil if there is none.
 func (h *History) read(s slot) (*stored, error) {
-	enc, err := rawdb.ReadGhostTreeLeaf(h.db, uint8(s.kind), s.treeIndex, s.position)
+	enc, err := h.encoded(s)
 	if err != nil || enc == nil {
 		return nil, err
 	}
