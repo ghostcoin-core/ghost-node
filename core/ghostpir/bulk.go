@@ -161,7 +161,8 @@ type bulkState struct {
 	servers []*Server // the PIR server of every entry, nil for one without records
 	tops    []TreeTops
 	head    *types.Header
-	blocks  []BlockTags // the blocks after the anchor up to the head, in order
+	blocks  []BlockTags            // the blocks after the anchor up to the head, in order
+	tail    *ghosttree.RestoreTail // verified frontier at the end of blocks
 }
 
 // BulkServer is a restore server: it keeps the snapshot of a node's head
@@ -249,13 +250,17 @@ func (s *BulkServer) Update(head *types.Header) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var anchor common.Hash
-	if head != nil && head.Number != nil && head.Number.IsUint64() {
-		if a, err := s.snaps.ancestor(head, SnapshotNumber(head.Number.Uint64())); err == nil {
-			anchor = a.Hash()
+	// The snapshotter checks the ancestry on the ordinary update path.
+	// Walk it separately only to enter or leave a pruned-state wait.
+	anchorHash := func() common.Hash {
+		if head != nil && head.Number != nil && head.Number.IsUint64() {
+			if a, err := s.snaps.ancestor(head, SnapshotNumber(head.Number.Uint64())); err == nil {
+				return a.Hash()
+			}
 		}
+		return common.Hash{}
 	}
-	if anchor != (common.Hash{}) && anchor == s.waiting {
+	if s.waiting != (common.Hash{}) && anchorHash() == s.waiting {
 		s.cur.Store(nil)
 		s.log.Debug("PIR restore server waits for the next snapshot anchor", "head", head.Number)
 		return fmt.Errorf("%w: waiting for the next snapshot anchor after head %d", ErrStateUnavailable, head.Number)
@@ -264,11 +269,13 @@ func (s *BulkServer) Update(head *types.Header) error {
 	st, err := s.update(head)
 	if err != nil {
 		s.cur.Store(nil)
-		if errors.Is(err, ErrStateUnavailable) && anchor != (common.Hash{}) {
-			s.waiting = anchor
-			next := SnapshotNumber(head.Number.Uint64()) + SnapshotInterval
-			s.log.Warn("PIR restore server waits for the next snapshot anchor", "head", head.Number, "next", next, "err", err)
-			return err
+		if errors.Is(err, ErrStateUnavailable) {
+			if anchor := anchorHash(); anchor != (common.Hash{}) {
+				s.waiting = anchor
+				next := SnapshotNumber(head.Number.Uint64()) + SnapshotInterval
+				s.log.Warn("PIR restore server waits for the next snapshot anchor", "head", head.Number, "next", next, "err", err)
+				return err
+			}
 		}
 		s.log.Warn("Failed to update PIR restore server", "err", err)
 		return err
@@ -285,7 +292,9 @@ func (s *BulkServer) update(head *types.Header) (*bulkState, error) {
 		return nil, err
 	}
 	st := &bulkState{snap: snap, head: head}
+	var previous *bulkState
 	if old := s.cur.Load(); old != nil && old.snap == snap {
+		previous = old
 		st.servers, st.tops = old.servers, old.tops
 	} else {
 		st.servers = make([]*Server, len(snap.Header.Entries))
@@ -298,7 +307,7 @@ func (s *BulkServer) update(head *types.Header) (*bulkState, error) {
 			return nil, err
 		}
 	}
-	if st.blocks, err = s.blocksAfter(snap, head); err != nil {
+	if err = s.blocksAfter(st, previous); err != nil {
 		return nil, err
 	}
 	return st, nil
@@ -329,32 +338,61 @@ func (s *BulkServer) treeTops(snap *Snapshot) ([]TreeTops, error) {
 	return out, nil
 }
 
-// cursor is the next position of a tree or marker list: the index of the
-// last one that has started and its count.
-type cursor struct {
-	index, count uint64
-}
-
-// snapshotCursor is where the snapshot ends for one kind: the last tree or
-// marker list of the kind in a table and its record count, moved on to the
-// next index when it is full.
-func snapshotCursor(h *SnapshotHeader, table Table, kind ghosttree.Kind) cursor {
-	var c cursor
-	for _, e := range h.Entries {
-		if e.Table == table && e.Kind == kind && e.TreeIndex >= c.index {
-			c = cursor{e.TreeIndex, uint64(e.Records)}
+// restoreEnds takes just the final membership path from each tree of
+// the snapshot. Its occupied left subtrees let the tail verifier resume
+// hashing at the very next leaf.
+func restoreEnds(snap *Snapshot) ([4]ghosttree.RestoreEnd, error) {
+	var ends [4]ghosttree.RestoreEnd
+	for i, e := range snap.Header.Entries {
+		if e.Table != NoteTable && e.Table != MarkerTable {
+			continue
 		}
+		if e.Kind > ghosttree.DataMarkers || e.Kind.IsMarkers() != (e.Table == MarkerTable) || len(snap.Records(i)) != e.Records {
+			return ends, ErrTreeHistory
+		}
+		if e.TreeIndex < ends[e.Kind].Index {
+			continue
+		}
+		end := ghosttree.RestoreEnd{Index: e.TreeIndex, Count: uint64(e.Records)}
+		if e.Table == NoteTable && e.Records > 0 {
+			last := e.Records - 1
+			note, err := DecodeNoteRecord(snap.Records(i)[last])
+			if err != nil {
+				return ends, err
+			}
+			end.Leaf = note.Leaf
+			table := WitnessTable
+			if e.Kind == ghosttree.Data {
+				table = LookupTable
+			}
+			j, ok := snap.Find(table, e.Kind, e.TreeIndex)
+			if !ok || len(snap.Records(j)) != e.Records {
+				return ends, ErrTreeHistory
+			}
+			w := snap.Records(j)[last]
+			if e.Kind == ghosttree.Data {
+				var leaf common.Hash
+				leaf, end.Siblings, err = DecodeLeafWitnessRecord(w)
+				if err == nil && leaf != end.Leaf {
+					return ends, ErrTreeHistory
+				}
+			} else {
+				end.Siblings, err = DecodeWitnessRecord(w)
+			}
+			if err != nil {
+				return ends, err
+			}
+		}
+		ends[e.Kind] = end
 	}
-	if c.count == uint64(1)<<ghosttree.Release.Depth {
-		c = cursor{c.index + 1, 0}
-	}
-	return c
+	return ends, nil
 }
 
-// blocksAfter reads the bulk data of every block after the snapshot's anchor
-// up to the head, on the head's own chain, from the history as of each
-// block: the leaves and markers past the counts of the block before.
-func (s *BulkServer) blocksAfter(snap *Snapshot, head *types.Header) ([]BlockTags, error) {
+// blocksAfter verifies the bulk data of the head's own branch. Reuse a
+// prefix only if its anchor and terminal block still match. A shorter or
+// different branch replays from the snapshot.
+func (s *BulkServer) blocksAfter(st, previous *bulkState) error {
+	snap, head := st.snap, st.head
 	anchor := snap.Header.Number
 	var headers []*types.Header
 	for cur := head; cur.Number.Uint64() > anchor; {
@@ -362,59 +400,92 @@ func (s *BulkServer) blocksAfter(snap *Snapshot, head *types.Header) ([]BlockTag
 		n := cur.Number.Uint64() - 1
 		parent := rawdb.ReadHeader(s.db, cur.ParentHash, n)
 		if parent == nil {
-			return nil, fmt.Errorf("%w: header %d %x missing", ErrSnapshotChain, n, cur.ParentHash)
+			return fmt.Errorf("%w: header %d %x missing", ErrSnapshotChain, n, cur.ParentHash)
 		}
 		cur = parent
 		if n == anchor && cur.Hash() != snap.Header.Anchor {
-			return nil, fmt.Errorf("%w: block %d is not the snapshot's anchor", ErrSnapshotChain, n)
+			return fmt.Errorf("%w: block %d is not the snapshot's anchor", ErrSnapshotChain, n)
 		}
 	}
 	slices.Reverse(headers)
 
-	trees := map[ghosttree.Kind]*cursor{}
-	lists := map[ghosttree.Kind]*cursor{}
-	for _, kind := range []ghosttree.Kind{ghosttree.Coin, ghosttree.Data} {
-		c := snapshotCursor(&snap.Header, NoteTable, kind)
-		trees[kind] = &c
+	st.blocks = make([]BlockTags, 0, len(headers))
+	if len(headers) == 0 {
+		return nil
 	}
-	for _, kind := range []ghosttree.Kind{ghosttree.CoinMarkers, ghosttree.DataMarkers} {
-		c := snapshotCursor(&snap.Header, MarkerTable, kind)
-		lists[kind] = &c
-	}
-	out := make([]BlockTags, 0, len(headers))
-	for _, header := range headers {
-		hash := header.Hash()
-		b := BlockTags{Number: header.Number.Uint64(), Hash: hash, Tags: []TagEntry{}, Markers: []MarkerEntry{}}
-		for _, kind := range []ghosttree.Kind{ghosttree.Coin, ghosttree.Data} {
-			if err := s.readTags(&b, kind, trees[kind], hash); err != nil {
-				return nil, fmt.Errorf("block %d: %w", b.Number, err)
-			}
+	prefix := 0
+	if previous != nil && previous.tail != nil && len(previous.blocks) <= len(headers) {
+		n := len(previous.blocks)
+		if n > 0 && previous.blocks[n-1].Hash == headers[n-1].Hash() {
+			tail := *previous.tail
+			st.tail, prefix = &tail, n
 		}
-		for _, kind := range []ghosttree.Kind{ghosttree.CoinMarkers, ghosttree.DataMarkers} {
-			if err := s.readMarkers(&b, kind, lists[kind], hash); err != nil {
-				return nil, fmt.Errorf("block %d: %w", b.Number, err)
+	}
+	if st.tail == nil {
+		ends, err := restoreEnds(snap)
+		if err != nil {
+			return err
+		}
+		st.tail, err = ghosttree.NewRestoreTail(s.h, snap.Header.Anchor, ends)
+		if err != nil {
+			return err
+		}
+	}
+	for i, header := range headers {
+		hash := header.Hash()
+		b := BlockTags{Number: header.Number.Uint64(), Hash: hash}
+		var cached *ghosttree.BlockLookup
+		if i < prefix {
+			old := previous.blocks[i]
+			if old.Hash != hash || old.Number != b.Number {
+				return fmt.Errorf("%w: inconsistent restore prefix at block %d", ErrSnapshotChain, b.Number)
+			}
+			if err := st.tail.CheckBlock(hash, b.Number); err != nil {
+				return err
+			}
+			b.Tags, b.Markers, cached = old.Tags, old.Markers, old.Lookup
+		} else {
+			entries, err := st.tail.Next(hash)
+			if err != nil {
+				return fmt.Errorf("block %d: %w", b.Number, err)
+			}
+			b.Tags = make([]TagEntry, 0, len(entries[ghosttree.Coin])+len(entries[ghosttree.Data]))
+			b.Markers = make([]MarkerEntry, 0, len(entries[ghosttree.CoinMarkers])+len(entries[ghosttree.DataMarkers]))
+			for _, kind := range []ghosttree.Kind{ghosttree.Coin, ghosttree.Data} {
+				for _, e := range entries[kind] {
+					b.Tags = append(b.Tags, TagEntry{Kind: kind, TreeIndex: e.Index, Position: e.Position, Tag: e.Tag})
+				}
+			}
+			for _, kind := range []ghosttree.Kind{ghosttree.CoinMarkers, ghosttree.DataMarkers} {
+				for _, e := range entries[kind] {
+					b.Markers = append(b.Markers, MarkerEntry{Kind: kind, Index: e.Index, Position: uint64(e.Position), Marker: e.Leaf})
+				}
 			}
 		}
 		if s.stateAt != nil {
 			var err error
-			if b.Lookup, err = s.blockLookup(header); err != nil {
-				return nil, fmt.Errorf("block %d: %w", b.Number, err)
+			if b.Lookup, err = s.blockLookup(header, cached); err != nil {
+				return fmt.Errorf("block %d: %w", b.Number, err)
 			}
 		}
-		out = append(out, b)
+		st.blocks = append(st.blocks, b)
 	}
-	return out, nil
+	return nil
 }
 
-// blockLookup reads the lookup lists of a block from the state after it and
-// checks them against the header's lookupDigest.
-func (s *BulkServer) blockLookup(header *types.Header) (*ghosttree.BlockLookup, error) {
+// blockLookup opens the state after every block, preserving the wait for a
+// pruned state. A list already read from this exact block can be reused
+// after checking its digest again, without decoding the trie twice.
+func (s *BulkServer) blockLookup(header *types.Header, cached *ghosttree.BlockLookup) (*ghosttree.BlockLookup, error) {
 	if header.LookupDigest == nil {
 		return nil, fmt.Errorf("%w: block %d has no lookup digest", ErrSnapshotAnchor, header.Number)
 	}
 	st, err := s.stateAt(header)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrStateUnavailable, err)
+	}
+	if cached != nil && cached.Digest() == *header.LookupDigest {
+		return cached, nil
 	}
 	l, err := ghosttree.ReadBlockLookup(st, header.Number.Uint64())
 	if err != nil {
@@ -424,68 +495,6 @@ func (s *BulkServer) blockLookup(header *types.Header) (*ghosttree.BlockLookup, 
 		return nil, fmt.Errorf("%w: lookup lists hash to %x, header %x", ErrSnapshotRoots, got, *header.LookupDigest)
 	}
 	return l, nil
-}
-
-// readTags appends to b the tag of every leaf of a kind past the cursor as
-// of block hash, and moves the cursor past them.
-func (s *BulkServer) readTags(b *BlockTags, kind ghosttree.Kind, c *cursor, hash common.Hash) error {
-	capacity := uint64(1) << ghosttree.Release.Depth
-	for {
-		if c.count == capacity {
-			*c = cursor{c.index + 1, 0}
-		}
-		page := c.count / ghosttree.PageLeaves
-		p, err := s.h.Page(kind, c.index, uint32(page), hash)
-		if err != nil {
-			if c.index > 0 && c.count == 0 && errors.Is(err, ghosttree.ErrNoTree) {
-				return nil
-			}
-			return err
-		}
-		off := c.count % ghosttree.PageLeaves
-		if uint64(len(p.Entries)) < off {
-			return fmt.Errorf("%w: %v tree %d has %d leaves, fewer than before", ErrTreeHistory, kind, c.index, page*ghosttree.PageLeaves+uint64(len(p.Entries)))
-		}
-		for i := off; i < uint64(len(p.Entries)); i++ {
-			e := TagEntry{Kind: kind, TreeIndex: c.index, Position: uint32(page*ghosttree.PageLeaves + i)}
-			copy(e.Tag[:], p.Entries[i].Note[:ghosttree.TagBytes])
-			b.Tags = append(b.Tags, e)
-		}
-		c.count = page*ghosttree.PageLeaves + uint64(len(p.Entries))
-		if len(p.Entries) < ghosttree.PageLeaves {
-			return nil
-		}
-	}
-}
-
-// readMarkers appends to b every marker of a kind past the cursor as of
-// block hash, and moves the cursor past them.
-func (s *BulkServer) readMarkers(b *BlockTags, kind ghosttree.Kind, c *cursor, hash common.Hash) error {
-	capacity := uint64(1) << ghosttree.Release.Depth
-	for {
-		if c.count == capacity {
-			*c = cursor{c.index + 1, 0}
-		}
-		page := c.count / ghosttree.PageLeaves
-		p, err := s.h.MarkerPage(kind, c.index, uint32(page), hash)
-		if err != nil {
-			if c.index > 0 && c.count == 0 && errors.Is(err, ghosttree.ErrNoTree) {
-				return nil
-			}
-			return err
-		}
-		off := c.count % ghosttree.PageLeaves
-		if uint64(len(p.Markers)) < off {
-			return fmt.Errorf("%w: %v list %d has %d markers, fewer than before", ErrTreeHistory, kind, c.index, page*ghosttree.PageLeaves+uint64(len(p.Markers)))
-		}
-		for i := off; i < uint64(len(p.Markers)); i++ {
-			b.Markers = append(b.Markers, MarkerEntry{Kind: kind, Index: c.index, Position: page*ghosttree.PageLeaves + i, Marker: p.Markers[i]})
-		}
-		c.count = page*ghosttree.PageLeaves + uint64(len(p.Markers))
-		if len(p.Markers) < ghosttree.PageLeaves {
-			return nil
-		}
-	}
 }
 
 // charge charges one request of client to the budget, logging a refusal.
@@ -551,6 +560,10 @@ func (s *BulkServer) Blocks(client string, after uint64) ([]BlockTags, error) {
 			b.Tags, b.Markers = slices.Clone(b.Tags), slices.Clone(b.Markers)
 			if b.Lookup != nil {
 				l := *b.Lookup
+				l.CoinTags = slices.Clone(l.CoinTags)
+				l.DataTags = slices.Clone(l.DataTags)
+				l.CoinMarkers = slices.Clone(l.CoinMarkers)
+				l.DataMarkers = slices.Clone(l.DataMarkers)
 				b.Lookup = &l
 			}
 			out = append(out, b)
