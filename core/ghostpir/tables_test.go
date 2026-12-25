@@ -16,11 +16,23 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 )
 
+// Count Get calls through history, excluding Has probes, trie reads and
+// chain generation. The history reader runs serially in these builds.
+type historyReader struct {
+	ethdb.Database
+	gets int
+}
+
+func (r *historyReader) Get(k []byte) ([]byte, error) {
+	r.gets++
+	return r.Database.Get(k)
+}
+
 // restoreChain is a canonical header chain in a database with the tree
 // history of its records. Leaves are appended to real tree state, so the
 // header roots are those core/ghosttree computes.
 type restoreChain struct {
-	t       *testing.T
+	t       testing.TB
 	db      ethdb.Database
 	h       *ghosttree.History
 	st      *state.StateDB
@@ -29,7 +41,7 @@ type restoreChain struct {
 	seq     uint64
 }
 
-func newRestoreChain(t *testing.T) *restoreChain {
+func newRestoreChain(t testing.TB) *restoreChain {
 	t.Helper()
 	st, err := state.New(types.EmptyRootHash, state.NewDatabase(rawdb.NewMemoryDatabase()), nil)
 	if err != nil {
@@ -577,17 +589,24 @@ func TestDatabasesMatchTreeHistory(t *testing.T) {
 		}
 		return out
 	}
-	// The data tree passes eight pages, so it is read in more than one page
-	// set; the coin tree and the data marker list span two pages.
+	// The data tree ends two pages past a full page set. The coin tree
+	// and the data marker list span two pages.
 	c.block(tags(3000), tags(20000), 7, 3000)
 	c.block(tags(1200), tags(16900), 0, 1500)
 	c.block(tags(5), tags(3), 2, 0)
 	c.sync()
 	head := c.headers[3]
 
-	dbs, err := BuildDatabases(c.h, head.Hash())
+	reader := &historyReader{Database: c.db}
+	dbs, err := BuildDatabases(ghosttree.NewHistory(reader), head.Hash())
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Allow the short partial pages, header and count reads, but no
+	// overlapping page set fetching even one full page a second time.
+	records := len(c.records[1]) + len(c.records[2]) + len(c.records[3])
+	if reader.gets >= records+ghosttree.PageLeaves {
+		t.Fatalf("%d history reads for %d records", reader.gets, records)
 	}
 	if len(dbs.Notes) != 2 || len(dbs.CoinWitnesses) != 1 || len(dbs.Lookups) != 1 || len(dbs.Markers) != 2 {
 		t.Fatalf("%d note, %d witness, %d lookup and %d marker databases", len(dbs.Notes), len(dbs.CoinWitnesses), len(dbs.Lookups), len(dbs.Markers))

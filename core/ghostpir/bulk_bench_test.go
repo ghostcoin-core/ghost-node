@@ -1,6 +1,7 @@
 package ghostpir
 
 import (
+	"errors"
 	"fmt"
 	"math/big"
 	"testing"
@@ -10,16 +11,15 @@ import (
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/ethdb"
 )
 
-// BenchmarkRestoreUpdate measures BulkServer.Update between snapshot builds.
-// The same per-block load as BenchmarkRestoreSizes fills a partial page in
-// each history. Include reopening the trie and checking lookup digests.
-// Snapshot construction, chain generation and networking are outside timing.
-func BenchmarkRestoreUpdate(b *testing.B) {
-	const anchor = 1500
+// restoreBenchChain builds an indexed chain through height head. The trie
+// and history share an in-memory database, as in the restore server tests.
+func restoreBenchChain(b testing.TB, head uint64) (ethdb.Database, state.Database, *ghosttree.History, []*types.Header) {
+	b.Helper()
 	db := rawdb.NewMemoryDatabase()
-	defer db.Close()
+	b.Cleanup(func() { db.Close() })
 	trie := state.NewDatabase(db)
 	h := ghosttree.NewHistory(db)
 	var (
@@ -28,7 +28,7 @@ func BenchmarkRestoreUpdate(b *testing.B) {
 		records [][]ghosttree.Record
 		root    = types.EmptyRootHash
 	)
-	for n := uint64(0); n < anchor+SnapshotInterval; n++ {
+	for n := uint64(0); n <= head; n++ {
 		st, err := state.New(root, trie, nil)
 		if err != nil {
 			b.Fatal(err)
@@ -78,6 +78,16 @@ func BenchmarkRestoreUpdate(b *testing.B) {
 	}); err != nil {
 		b.Fatal(err)
 	}
+	return db, trie, h, headers
+}
+
+// BenchmarkRestoreUpdate measures BulkServer.Update between snapshot builds.
+// The same per-block load as BenchmarkRestoreSizes fills a partial page in
+// each history. Include reopening the trie and checking lookup digests.
+// Snapshot construction, chain generation and networking are outside timing.
+func BenchmarkRestoreUpdate(b *testing.B) {
+	const anchor = 1500
+	db, trie, h, headers := restoreBenchChain(b, anchor+SnapshotInterval-1)
 	srv, err := NewBulkServer(db, h, DefaultBudget, nil)
 	if err != nil {
 		b.Fatal(err)
@@ -121,5 +131,98 @@ func BenchmarkRestoreUpdate(b *testing.B) {
 				}
 			}
 		}
+	})
+}
+
+// BenchmarkRestoreBuild includes a fresh view cache, all history and state
+// reads, admission, indexes, database preprocessing and bulk publication.
+// At this height the coin history has just crossed the first page boundary.
+func BenchmarkRestoreBuild(b *testing.B) {
+	const anchor = 2060
+	db, trie, _, headers := restoreBenchChain(b, anchor)
+	reader := &historyReader{Database: db}
+	b.ReportAllocs()
+	for b.Loop() {
+		srv, err := NewBulkServer(db, ghosttree.NewHistory(reader), DefaultBudget, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		srv.SetState(func(header *types.Header) (ghosttree.StateDB, error) {
+			return state.New(header.Root, trie, nil)
+		})
+		if err := srv.Update(headers[anchor]); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(reader.gets)/float64(b.N), "history-gets/op")
+}
+
+// BenchmarkRestoreHistory builds a snapshot without the optional indexes.
+// With 32,800 coin notes and 16,400 data notes, both end in partial pages
+// and the coin tree exceeds a page set. Generation is outside timing.
+func BenchmarkRestoreHistory(b *testing.B) {
+	if uint64(1)<<ghosttree.Release.Depth < 32800 {
+		b.Skip("requires a tree larger than one page set")
+	}
+	c := newRestoreChain(b)
+	defer c.db.Close()
+	tags := bulkTestTags(1640)
+	for i := 0; i < SnapshotInterval; i++ {
+		c.block(tags, tags[:820], 820, 410)
+		c.st.Finalise(true)
+	}
+	c.sync()
+	anchor := c.headers[SnapshotInterval]
+	b.Run("records", func(b *testing.B) {
+		reader := &historyReader{Database: c.db}
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := BuildDatabases(ghosttree.NewHistory(reader), anchor.Hash()); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.ReportMetric(float64(reader.gets)/float64(b.N), "history-gets/op")
+	})
+	b.Run("snapshot", func(b *testing.B) {
+		reader := &historyReader{Database: c.db}
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := BuildSnapshot(ghosttree.NewHistory(reader), anchor); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.ReportMetric(float64(reader.gets)/float64(b.N), "history-gets/op")
+	})
+	// Rebuild the same history on disk once. Each measured snapshot opens
+	// a new read-only database and history, including open and close time.
+	b.Run("reopen", func(b *testing.B) {
+		dir := b.TempDir()
+		db, err := rawdb.NewPebbleDBDatabase(dir, 16, 16, "", false, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		for _, header := range c.headers {
+			rawdb.WriteHeader(db, header)
+			rawdb.WriteCanonicalHash(db, header.Hash(), header.Number.Uint64())
+		}
+		err = ghosttree.NewHistory(db).Sync(anchor, func(header *types.Header) ([]ghosttree.Record, error) {
+			return c.records[header.Number.Uint64()], nil
+		})
+		if err := errors.Join(err, db.Close()); err != nil {
+			b.Fatal(err)
+		}
+		reader := new(historyReader)
+		b.ReportAllocs()
+		for b.Loop() {
+			reader.Database, err = rawdb.NewPebbleDBDatabase(dir, 16, 16, "", true, false)
+			if err != nil {
+				b.Fatal(err)
+			}
+			_, err = BuildSnapshot(ghosttree.NewHistory(reader), anchor)
+			if err := errors.Join(err, reader.Close()); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.ReportMetric(float64(reader.gets)/float64(b.N), "history-gets/op")
 	})
 }

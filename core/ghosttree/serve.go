@@ -146,7 +146,12 @@ func (h *History) MarkerPage(kind Kind, index uint64, page uint32, anchor common
 	}
 	out := &MarkerPage{Kind: kind, Index: index, Page: page, Markers: []common.Hash{}}
 	first := uint64(page) * PageLeaves
-	for pos := first; pos < min(count, first+PageLeaves); pos++ {
+	if first >= count {
+		return out, nil
+	}
+	end := min(count, first+PageLeaves)
+	out.Markers = make([]common.Hash, 0, end-first)
+	for pos := first; pos < end; pos++ {
 		rec, err := h.mustRead(slot{kind, index, uint32(pos)})
 		if err != nil {
 			return nil, err
@@ -190,6 +195,7 @@ func (h *History) readPage(kind Kind, treeIndex uint64, page uint32, v *treeView
 	}
 	first := uint64(page) * PageLeaves
 	end := min(v.count, first+PageLeaves)
+	out.Entries = make([]PageEntry, 0, end-first)
 	leaves := make([]common.Hash, 0, end-first)
 	for pos := first; pos < end; pos++ {
 		rec, err := h.mustRead(slot{kind, treeIndex, uint32(pos)})
@@ -450,13 +456,13 @@ func (h *History) pageRoots(kind Kind, treeIndex, count uint64) ([]common.Hash, 
 
 // mustRead returns the stored record at a slot below the leaf count, which
 // must be there.
-func (h *History) mustRead(s slot) (*stored, error) {
-	rec, err := h.read(s)
+func (h *History) mustRead(s slot) (stored, error) {
+	enc, err := h.encoded(s)
 	if err != nil {
-		return nil, err
+		return stored{}, err
 	}
-	if rec == nil {
-		return nil, fmt.Errorf("%w: %v tree %d position %d missing", ErrCorruptHistory, s.kind, s.treeIndex, s.position)
+	if enc == nil {
+		return stored{}, fmt.Errorf("%w: %v tree %d position %d missing", ErrCorruptHistory, s.kind, s.treeIndex, s.position)
 	}
-	return rec, nil
+	return storedValue(enc)
 }

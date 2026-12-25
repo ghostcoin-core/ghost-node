@@ -2,6 +2,7 @@ package ghostpir
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -160,6 +161,64 @@ func checkSnapshotOf(t *testing.T, c *restoreChain, s *Snapshot, number uint64) 
 	}
 }
 
+// The empty tree and a mix of salted and unsalted notes with bucket
+// overflow must produce the same bytes as the standalone history readers.
+func TestSnapshotBuildUsesCheckedNotes(t *testing.T) {
+	c, _ := bulkTestChain(t)
+	defer c.db.Close()
+	for _, number := range []int{0, SnapshotInterval} {
+		header := c.headers[number]
+		reader := &historyReader{Database: c.db}
+		h := ghosttree.NewHistory(reader)
+		hints, err := BuildHintTables(h, header.Hash())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// With the same warm views, budget one database pass and a second
+		// canonical anchor check per tree. A second page scan exceeds it.
+		reader.gets = 0
+		dbs, err := BuildDatabases(h, header.Hash())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, set := range dbs.Notes {
+			if _, err := h.PageRoots(set.Kind, set.TreeIndex, dbs.Anchor); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := reader.gets
+		reader.gets = 0
+		s, err := BuildSnapshot(h, header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reader.gets > want {
+			t.Fatalf("block %d: %d history reads, want at most %d", number, reader.gets, want)
+		}
+		if !reflect.DeepEqual(s.Databases, dbs) || !reflect.DeepEqual(s.Hints, hints) {
+			t.Fatalf("block %d: snapshot differs from standalone databases or hints", number)
+		}
+		if number > 0 {
+			different := *dbs
+			different.Anchor = c.headers[0].Hash()
+			if _, err := snapshotHints(h, &different); !errors.Is(err, ErrTreeHistory) {
+				t.Fatalf("notes from a different tree: %v", err)
+			}
+		}
+		for _, hint := range hints {
+			for table, records := range map[Table][][]byte{
+				HintBucketTable:   hint.BucketRecords(),
+				HintOverflowTable: hint.OverflowRecords(),
+			} {
+				i, ok := s.Find(table, hint.Kind, hint.TreeIndex)
+				if !ok || !reflect.DeepEqual(s.Records(i), records) {
+					t.Fatalf("block %d: %v of %v differs", number, table, hint.Kind)
+				}
+			}
+		}
+	}
+}
+
 func TestSnapshotRebuildAfterReorg(t *testing.T) {
 	t.Run("anchors and identity", testSnapshotAnchors)
 	t.Run("reorganisation", testSnapshotReorg)
@@ -222,6 +281,9 @@ func testSnapshotReorg(t *testing.T) {
 	// The old branch's anchor is no longer served from.
 	if _, err := BuildSnapshot(h, a.headers[20]); err == nil {
 		t.Fatal("built a snapshot on the replaced block 20")
+	}
+	if _, err := snapshotHints(h, sA.Databases); !errors.Is(err, ghosttree.ErrNotCanonical) {
+		t.Fatalf("hints from a replaced anchor: %v", err)
 	}
 
 	// A reorganisation above the anchor (branch C forks after block 22)

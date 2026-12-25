@@ -313,11 +313,13 @@ func (m merkle) witnessRecords(pages [][]common.Hash, roots []common.Hash, withL
 		return nil, common.Hash{}, fmt.Errorf("%w: %d pages", ErrTreeHistory, len(pages))
 	}
 	lower := make([][][]common.Hash, len(pages))
+	count := 0
 	for p, leaves := range pages {
 		if len(leaves) == 0 || len(leaves) > ghosttree.PageLeaves || (p < len(pages)-1 && len(leaves) != ghosttree.PageLeaves) {
 			return nil, common.Hash{}, fmt.Errorf("%w: page %d of %d has %d leaves", ErrTreeHistory, p, len(pages), len(leaves))
 		}
 		lower[p] = m.levels(0, ghosttree.PageLevels, leaves)
+		count += len(leaves)
 	}
 	if roots == nil {
 		roots = make([]common.Hash, len(pages))
@@ -335,10 +337,20 @@ func (m merkle) witnessRecords(pages [][]common.Hash, roots []common.Hash, withL
 	if withLeaf {
 		size += common.HashLength
 	}
-	var out [][]byte
+	if count == 0 {
+		return nil, root, nil
+	}
+	out := make([][]byte, 0, count)
+	suffix := make([]byte, 0, (m.depth-ghosttree.PageLevels)*common.HashLength)
 	for p, leaves := range pages {
 		if m.top(0, lower[p]) != roots[p] {
 			return nil, common.Hash{}, fmt.Errorf("%w: page %d does not hash to its page root", ErrTreeHistory, p)
+		}
+		// All records of this page share the path above its page root.
+		suffix = suffix[:0]
+		for k := 0; k < m.depth-ghosttree.PageLevels; k++ {
+			s := m.sibling(ghosttree.PageLevels, upper, k, uint64(p)>>k)
+			suffix = append(suffix, s[:]...)
 		}
 		slab := make([]byte, len(leaves)*size)
 		for off, leaf := range leaves {
@@ -350,10 +362,7 @@ func (m merkle) witnessRecords(pages [][]common.Hash, roots []common.Hash, withL
 				s := m.sibling(0, lower[p], k, uint64(off)>>k)
 				rec = append(rec, s[:]...)
 			}
-			for k := 0; k < m.depth-ghosttree.PageLevels; k++ {
-				s := m.sibling(ghosttree.PageLevels, upper, k, uint64(p)>>k)
-				rec = append(rec, s[:]...)
-			}
+			rec = append(rec, suffix...)
 			out = append(out, rec)
 		}
 	}
@@ -389,9 +398,9 @@ func readTrees(h *ghosttree.History, kind ghosttree.Kind, anchor common.Hash) ([
 	}
 }
 
-// readTree reads every page of one tree as of the anchor, in page sets: all
-// of a tree of ghosttree.PageSetPages pages or fewer at once, and a larger
-// one in runs of that many pages, the last run ending at the last page.
+// readTree reads every page exactly once. Use page sets where possible, then
+// read any trailing pages of a larger tree individually from local history.
+// Both paths check the anchor and each page against the tree's page roots.
 func readTree(h *ghosttree.History, kind ghosttree.Kind, index uint64, anchor common.Hash) (*treeRead, error) {
 	roots, err := h.PageRoots(kind, index, anchor)
 	if err != nil {
@@ -399,32 +408,39 @@ func readTree(h *ghosttree.History, kind ghosttree.Kind, index uint64, anchor co
 	}
 	n := len(roots)
 	tr := &treeRead{index: index, roots: roots, pages: make([][]ghosttree.PageEntry, n)}
-	for start := 0; start < n; start += ghosttree.PageSetPages {
-		lo := start
-		if n > ghosttree.PageSetPages {
-			lo = min(start, n-ghosttree.PageSetPages)
+	for start := 0; start < n; {
+		size := min(ghosttree.PageSetPages, n-start)
+		var set []*ghosttree.TreePage
+		if start > 0 && size < ghosttree.PageSetPages {
+			// A short final set would have to repeat earlier pages.
+			size = 1
+			page, err := h.Page(kind, index, uint32(start), anchor)
+			if err != nil {
+				return nil, err
+			}
+			set = []*ghosttree.TreePage{page}
+		} else {
+			want := make([]uint32, size)
+			for i := range want {
+				want[i] = uint32(start + i)
+			}
+			set, err = h.PageSet(kind, index, want, anchor)
+			if err != nil {
+				return nil, err
+			}
 		}
-		hi := min(lo+ghosttree.PageSetPages, n)
-		want := make([]uint32, 0, hi-lo)
-		for p := lo; p < hi; p++ {
-			want = append(want, uint32(p))
-		}
-		set, err := h.PageSet(kind, index, want, anchor)
-		if err != nil {
-			return nil, err
-		}
-		if len(set) != len(want) {
-			return nil, fmt.Errorf("%w: %v tree %d: %d pages for %d asked", ErrTreeHistory, kind, index, len(set), len(want))
+		if len(set) != size {
+			return nil, fmt.Errorf("%w: %v tree %d: %d pages for %d asked", ErrTreeHistory, kind, index, len(set), size)
 		}
 		for i, page := range set {
-			if page.Page != want[i] || page.Kind != kind || page.TreeIndex != index || int(page.Filled) != len(page.Entries) {
-				return nil, fmt.Errorf("%w: %v tree %d: page %d served for %d", ErrTreeHistory, kind, index, page.Page, want[i])
+			p := start + i
+			if page.Page != uint32(p) || page.Kind != kind || page.TreeIndex != index || int(page.Filled) != len(page.Entries) {
+				return nil, fmt.Errorf("%w: %v tree %d: page %d served for %d", ErrTreeHistory, kind, index, page.Page, p)
 			}
-			tr.pages[want[i]] = page.Entries
+			tr.pages[p] = page.Entries
+			tr.count += uint64(len(page.Entries))
 		}
-	}
-	for _, page := range tr.pages {
-		tr.count += uint64(len(page))
+		start += size
 	}
 	return tr, nil
 }
