@@ -19,6 +19,7 @@ package ghosttree
 import (
 	"bytes"
 	"fmt"
+	"math/bits"
 
 	"github.com/ethereum/go-ethereum/common"
 )
@@ -361,19 +362,41 @@ func (s *iset) node(level int, i uint64) common.Hash {
 
 func (s *iset) root() common.Hash { return s.node(MarkerSetDepth, 0) }
 
-// updatePath plans the leaf hash at pos and the nodes above it.
-func (s *iset) updatePath(pos uint64, l setLeaf) {
-	cur := s.sp.hashLeaf(l)
-	s.set(s.nodeKey(0, pos), cur)
-	for level := 0; level < MarkerSetDepth; level++ {
-		sib := s.node(level, pos^1)
-		if pos&1 == 1 {
-			cur = s.sp.hashNode(level, sib, cur)
-		} else {
-			cur = s.sp.hashNode(level, cur, sib)
+// pathParent combines the value on a path with its sibling. At the fork
+// this reads the low path's planned value with the usual zero-slot rule.
+func (s *iset) pathParent(level int, pos uint64, cur common.Hash) common.Hash {
+	sib := s.node(level, pos^1)
+	if pos&1 == 1 {
+		return s.sp.hashNode(level, sib, cur)
+	}
+	return s.sp.hashNode(level, cur, sib)
+}
+
+// updatePaths plans two paths in the same first-write order as updating
+// lowPos and then at. The first level where the positions agree is the bit
+// length of their XOR. Below it, keep the new leaf's branch on the stack.
+// From there up, only the final common path is needed.
+func (s *iset) updatePaths(lowPos uint64, low setLeaf, at uint64, added setLeaf) {
+	join := bits.Len64(lowPos ^ at)
+	var branch [MarkerSetDepth]common.Hash
+	lower, cur := s.sp.hashLeaf(low), s.sp.hashLeaf(added)
+	for level := 0; level < join; level++ {
+		pos := lowPos >> level
+		s.set(s.nodeKey(level, pos), lower)
+		branch[level] = cur
+		if level+1 < join {
+			lower = s.pathParent(level, pos, lower)
 		}
-		pos >>= 1
-		s.set(s.nodeKey(level+1, pos), cur)
+		cur = s.pathParent(level, at>>level, cur)
+	}
+	for level := join; level < MarkerSetDepth; level++ {
+		pos := at >> level
+		s.set(s.nodeKey(level, pos), cur)
+		cur = s.pathParent(level, pos, cur)
+	}
+	s.set(s.nodeKey(MarkerSetDepth, 0), cur)
+	for level := 0; level < join; level++ {
+		s.set(s.nodeKey(level, at>>level), branch[level])
 	}
 }
 
@@ -591,6 +614,10 @@ func (s *iset) plan(key common.Hash, extra, at uint64) error {
 	if err != nil {
 		return err
 	}
+	// Both paths must reach the root within MarkerSetDepth levels.
+	if lowPos >= markerSetCapacity || at >= markerSetCapacity {
+		return s.corrupt("path positions %d and %d exceed the indexed tree", lowPos, at)
+	}
 	low, err := s.leaf(lowPos)
 	if err != nil {
 		return err
@@ -606,8 +633,7 @@ func (s *iset) plan(key common.Hash, extra, at uint64) error {
 	if s.sp.sequential {
 		s.set(s.countKey(), word(at+1))
 	}
-	s.updatePath(lowPos, low)
-	s.updatePath(at, added)
+	s.updatePaths(lowPos, low, at, added)
 	apply()
 	return nil
 }
