@@ -424,30 +424,39 @@ func (h *History) Unwind(hash common.Hash) error {
 // covers checks that the history holds the canonical anchor at number: its
 // head is canonical, at or above the anchor, and the anchor is applied.
 func (h *History) covers(anchor common.Hash, number uint64) error {
+	_, err := h.coveredSlots(anchor, number)
+	return err
+}
+
+// coveredSlots also returns the positions of the applied block, in the
+// order they were appended. The caller holds the history lock.
+func (h *History) coveredSlots(anchor common.Hash, number uint64) ([]slot, error) {
 	headNumber, headHash, ok, err := h.readHead()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !ok {
-		return fmt.Errorf("%w: no history head", ErrHistoryNotReady)
+		return nil, fmt.Errorf("%w: no history head", ErrHistoryNotReady)
 	}
 	if headNumber < number {
-		return fmt.Errorf("%w: history at block %d, anchor at %d", ErrHistoryNotReady, headNumber, number)
+		return nil, fmt.Errorf("%w: history at block %d, anchor at %d", ErrHistoryNotReady, headNumber, number)
 	}
 	if rawdb.ReadCanonicalHash(h.db, headNumber) != headHash {
-		return fmt.Errorf("%w: history head %d %x not canonical", ErrHistoryNotReady, headNumber, headHash)
+		return nil, fmt.Errorf("%w: history head %d %x not canonical", ErrHistoryNotReady, headNumber, headHash)
 	}
 	enc, err := rawdb.ReadGhostTreeBlock(h.db, anchor)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if enc == nil {
-		return fmt.Errorf("%w: anchor %x not applied", ErrHistoryNotReady, anchor)
+		return nil, fmt.Errorf("%w: anchor %x not applied", ErrHistoryNotReady, anchor)
 	}
-	if applied, _, err := decodeBlock(enc); err != nil {
-		return err
-	} else if applied != number {
-		return fmt.Errorf("%w: anchor %x applied at %d", ErrCorruptHistory, anchor, applied)
+	applied, slots, err := decodeBlock(enc)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	if applied != number {
+		return nil, fmt.Errorf("%w: anchor %x applied at %d", ErrCorruptHistory, anchor, applied)
+	}
+	return slots, nil
 }

@@ -167,6 +167,19 @@ of `GhostRestoreAPI` in `internal/ethapi/ghostrestore.go`.
 | `ghost_restoreBlocks(after)` | every block after the anchor and after `after`, up to the head: its leaves and markers, and its lookup lists, which hash to the block's `lookupDigest` |
 | `ghost_restoreQuery(entry, query)` | the PIR answer to a query to database `entry` of the snapshot |
 
+Between snapshots the server starts with the last leaf and its witness
+from each tree. It reconstructs the frontier, checks the anchor roots,
+then reads each new block's positions in order and checks the resulting
+roots against its header. On the same branch it can extend the verified
+prefix. It rechecks that each earlier block is canonical and applied,
+reopens its state and checks the lookup digest before reusing its lists.
+A shorter or different branch replays from the snapshot.
+
+Run `go test -run '^$' -bench '^BenchmarkRestoreUpdate$' -benchmem ./core/ghostpir`
+to measure these updates after 1,500 fixture blocks. The 19-head interval
+includes state reads and header checks. It excludes snapshot construction,
+network transport and block execution.
+
 Beside the notes, coin-tree witness records, marker lists and hint tables,
 the snapshot holds the four indexed trees of decision 0004: the coin and
 data lookup indices and the coin and data marker sets. Each has an `index`
