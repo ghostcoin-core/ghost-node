@@ -313,7 +313,7 @@ func (h *History) ApplyBlock(blockHash common.Hash, number uint64, records []Rec
 		return fmt.Errorf("%w: %x", ErrBlockApplied, blockHash)
 	}
 	batch := h.db.NewBatch()
-	if err := h.applyBlock(batch, blockHash, number, records); err != nil {
+	if err := h.applyBlock(batch, blockHash, number, records, new(markerHints)); err != nil {
 		return err
 	}
 	if err := batch.Write(); err != nil {
@@ -325,8 +325,8 @@ func (h *History) ApplyBlock(blockHash common.Hash, number uint64, records []Rec
 
 // applyBlock writes the records of a block and its block entry to batch,
 // replacing any block entry already stored under the hash. The caller holds
-// the lock.
-func (h *History) applyBlock(batch ethdb.KeyValueWriter, blockHash common.Hash, number uint64, records []Record) error {
+// the lock and only reuses hints after the batch commits.
+func (h *History) applyBlock(batch ethdb.KeyValueWriter, blockHash common.Hash, number uint64, records []Record, hints *markerHints) error {
 	pending := make(map[slot]*stored)
 	lookup := func(s slot) (*stored, error) {
 		if r, ok := pending[s]; ok {
@@ -344,9 +344,13 @@ func (h *History) applyBlock(batch ethdb.KeyValueWriter, blockHash common.Hash, 
 			s, ok := nextMarker[r.Kind]
 			if !ok {
 				var err error
-				if s, err = h.nextFree(r.Kind); err != nil {
+				if s, err = h.nextFree(r.Kind, hints[r.Kind]); err != nil {
 					return err
 				}
+				hints[r.Kind] = markerHint{index: s.treeIndex, first: uint64(s.position)}
+			}
+			if s.treeIndex == hints[r.Kind].index {
+				hints[r.Kind].end = uint64(s.position) + 1
 			}
 			r.TreeIndex, r.Position, r.Note, r.Salt = s.treeIndex, s.position, [NoteBytes]byte{}, nil
 			if s.position < h.lastPosition() {
@@ -475,11 +479,54 @@ func (h *History) readPagePrefix(kind Kind, index uint64, first uint32, pending 
 	return n, nil
 }
 
+// markerHints belong to a single locked applyRange. For each list, first
+// was the count returned by the last search for this index. [first,end)
+// contains the positions added to that index by the committed block.
+// Nothing is carried over a rollback, retry or new call to Sync.
+type markerHints [4]markerHint
+
+type markerHint struct {
+	index, first, end uint64
+}
+
+// markerCount repeats countAt at the maximum height. While the search
+// interval still contains the previous answer, its midpoint was tested
+// last time. Such a midpoint was occupied exactly when it was below first.
+// Only [first,end) has changed. After divergence, probe every position
+// outside that newly written interval as usual, even in a list with holes.
+func (h *History) markerCount(kind Kind, index uint64, hint markerHint) (uint64, error) {
+	// At the last index, a full list wraps to position zero on the same
+	// index. Treat that special case as an ordinary search.
+	if hint.end == 0 || hint.index != index || index == math.MaxUint64 {
+		return h.countAt(kind, index, math.MaxUint64)
+	}
+	lo, hi := uint64(0), h.p.capacity()
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		previous := lo <= hint.first && hint.first <= hi
+		written := hint.first <= mid && mid < hint.end
+		occupied := mid < hint.end
+		if !previous && !written {
+			rec, err := h.read(slot{kind, index, uint32(mid)})
+			if err != nil {
+				return 0, err
+			}
+			occupied = rec != nil
+		}
+		if occupied {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo, nil
+}
+
 // nextFree returns the first stored-to-be slot of a kind: the first position
 // without a record of the first index that is not full.
-func (h *History) nextFree(kind Kind) (slot, error) {
+func (h *History) nextFree(kind Kind, hint markerHint) (slot, error) {
 	for index := uint64(0); ; index++ {
-		count, err := h.countAt(kind, index, math.MaxUint64)
+		count, err := h.markerCount(kind, index, hint)
 		if err != nil {
 			return slot{}, err
 		}

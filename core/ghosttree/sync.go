@@ -275,6 +275,7 @@ func (h *History) applyRange(first uint64, tip blockID, records RecordsFunc) err
 	var pending ethdb.Batch
 	var last blockID
 	var count int
+	var hints markerHints
 	flush := func() error {
 		if pending == nil {
 			return nil
@@ -314,10 +315,16 @@ func (h *History) applyRange(first uint64, tip blockID, records RecordsFunc) err
 			return err
 		}
 		batch := h.db.NewBatch()
-		if err := h.applyBlock(batch, b.hash, b.number, recs); err != nil {
+		// Keep the previous search results local to this locked prefix.
+		next := hints
+		if err := h.applyBlock(batch, b.hash, b.number, recs, &next); err != nil {
 			return fmt.Errorf("%w: apply block %d: %w", errStaleHistory, b.number, err)
 		}
-		return commitHead(batch, b)
+		if err := commitHead(batch, b); err != nil {
+			return err
+		}
+		hints = next
+		return nil
 	})
 	if err != nil {
 		return err
