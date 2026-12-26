@@ -239,13 +239,22 @@ func (e *Era) readOffset(n uint64) (int64, error) {
 	return blockIndexRecordOffset + int64(binary.LittleEndian.Uint64(e.buf[:])), nil
 }
 
-// newReader returns a snappy.Reader for the e2store entry value at off.
 func newSnappyReader(e *e2store.Reader, expectedType uint16, off int64) (io.Reader, int64, error) {
+	return snappyReader(e, expectedType, off, nil)
+}
+
+// snappyReader opens the entry at off. A private reader can reuse its
+// buffers once the entry type and section bounds have been checked.
+func snappyReader(e *e2store.Reader, expectedType uint16, off int64, previous io.Reader) (io.Reader, int64, error) {
 	r, n, err := e.ReaderAt(expectedType, off)
 	if err != nil {
 		return nil, 0, err
 	}
-	return snappy.NewReader(r), int64(n), err
+	if reader, ok := previous.(*snappy.Reader); ok {
+		reader.Reset(r)
+		return reader, int64(n), nil
+	}
+	return snappy.NewReader(r), int64(n), nil
 }
 
 // clearBuffer zeroes out the buffer.
