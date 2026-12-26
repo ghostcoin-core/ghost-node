@@ -150,13 +150,9 @@ func (h *History) MarkerPage(kind Kind, index uint64, page uint32, anchor common
 		return out, nil
 	}
 	end := min(count, first+PageLeaves)
-	out.Markers = make([]common.Hash, 0, end-first)
-	for pos := first; pos < end; pos++ {
-		rec, err := h.mustRead(slot{kind, index, uint32(pos)})
-		if err != nil {
-			return nil, err
-		}
-		out.Markers = append(out.Markers, rec.leaf)
+	out.Markers = make([]common.Hash, end-first)
+	if err := h.readLeaves(kind, index, first, out.Markers, nil); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -195,15 +191,10 @@ func (h *History) readPage(kind Kind, treeIndex uint64, page uint32, v *treeView
 	}
 	first := uint64(page) * PageLeaves
 	end := min(v.count, first+PageLeaves)
-	out.Entries = make([]PageEntry, 0, end-first)
-	leaves := make([]common.Hash, 0, end-first)
-	for pos := first; pos < end; pos++ {
-		rec, err := h.mustRead(slot{kind, treeIndex, uint32(pos)})
-		if err != nil {
-			return nil, err
-		}
-		out.Entries = append(out.Entries, PageEntry{Leaf: rec.leaf, Note: rec.note, Salt: rec.salt})
-		leaves = append(leaves, rec.leaf)
+	out.Entries = make([]PageEntry, end-first)
+	leaves := make([]common.Hash, end-first)
+	if err := h.readLeaves(kind, treeIndex, first, leaves, out.Entries); err != nil {
+		return nil, err
 	}
 	if PageRoot(kind, leaves) != v.roots[page] {
 		return nil, fmt.Errorf("%w: %v tree %d page %d", ErrPageMismatch, kind, treeIndex, page)
@@ -441,13 +432,9 @@ func (h *History) pageRoots(kind Kind, treeIndex, count uint64) ([]common.Hash, 
 				continue
 			}
 		}
-		leaves := make([]common.Hash, 0, end-first)
-		for pos := first; pos < end; pos++ {
-			rec, err := h.mustRead(slot{kind, treeIndex, uint32(pos)})
-			if err != nil {
-				return nil, err
-			}
-			leaves = append(leaves, rec.leaf)
+		leaves := make([]common.Hash, end-first)
+		if err := h.readLeaves(kind, treeIndex, first, leaves, nil); err != nil {
+			return nil, err
 		}
 		roots = append(roots, PageRoot(kind, leaves))
 	}
