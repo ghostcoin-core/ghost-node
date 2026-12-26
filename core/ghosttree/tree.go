@@ -56,6 +56,10 @@ var (
 	// stored frontier could not tell from an empty slot.
 	ErrZeroLeaf = errors.New("zero leaf")
 
+	// ErrBlockHeight is returned when height+1 cannot be stored in the
+	// lookup record. Zero is reserved for a list with no prior change.
+	ErrBlockHeight = errors.New("block height does not fit lookup record")
+
 	// ErrDepth is returned by Params.Check for a depth other than the
 	// release depth, 32 (14 in a ghosttreetest14 test build).
 	ErrDepth = fmt.Errorf("tree depth is not %d", releaseDepth)
@@ -349,7 +353,8 @@ func Append(st StateDB, kind Kind, height uint64, leaf common.Hash) (AppendResul
 // unless the tree filled in this block (ErrFillingBlock) or its index is the
 // last (ErrIndexExhausted); a leaf without a usable global position is
 // ErrGlobalPosition. The first append of a block records where the block's
-// leaves start, for its lookup digest. On an error nothing is written.
+// leaves start, for its lookup digest. A height of math.MaxUint64 returns
+// ErrBlockHeight. On an error nothing is written.
 func AppendTagged(st StateDB, kind Kind, height uint64, leaf common.Hash, tag LookupTag) (AppendResult, error) {
 	if err := Release.Check(); err != nil {
 		return AppendResult{}, err
@@ -359,6 +364,9 @@ func AppendTagged(st StateDB, kind Kind, height uint64, leaf common.Hash, tag Lo
 	}
 	if leaf == (common.Hash{}) {
 		return AppendResult{}, ErrZeroLeaf
+	}
+	if height == math.MaxUint64 {
+		return AppendResult{}, ErrBlockHeight
 	}
 	g, err := nextGlobal(Release, st, kind, height)
 	if err != nil {
@@ -549,11 +557,14 @@ func IsSpent(st StateDB, kind Kind, marker common.Hash) bool {
 // field and appended is ignored). The zero marker is ErrZeroMarker. A marker
 // already spent, including by an earlier transaction of the same block, is
 // ErrMarkerSpent. The first marker of a kind in a block records where the
-// block's markers start, for its lookup digest. On an error nothing is
-// written.
+// block's markers start, for its lookup digest. A height of math.MaxUint64
+// returns ErrBlockHeight. On an error nothing is written.
 func MarkSpent(st StateDB, kind Kind, height uint64, marker common.Hash, appended uint64) error {
 	if !kind.valid() {
 		return ErrUnknownKind
+	}
+	if height == math.MaxUint64 {
+		return ErrBlockHeight
 	}
 	if IsSpent(st, kind, marker) {
 		return ErrMarkerSpent
