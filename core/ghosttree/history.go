@@ -246,16 +246,34 @@ func encodeBlock(number uint64, slots []slot) []byte {
 	return enc
 }
 
-func decodeBlock(enc []byte) (uint64, []slot, error) {
+// blockFrame checks the complete block entry and returns its number and
+// encoded slots. Coverage checks need only the number.
+func blockFrame(enc []byte) (uint64, []byte, error) {
 	if len(enc) < 8 || (len(enc)-8)%slotSize != 0 {
 		return 0, nil, fmt.Errorf("%w: block entry of %d bytes", ErrCorruptHistory, len(enc))
 	}
-	number := binary.BigEndian.Uint64(enc)
-	var slots []slot
-	for b := enc[8:]; len(b) > 0; b = b[slotSize:] {
-		slots = append(slots, slot{Kind(b[0]), binary.BigEndian.Uint64(b[1:]), binary.BigEndian.Uint32(b[9:])})
+	return binary.BigEndian.Uint64(enc), enc[8:], nil
+}
+
+// decodeSlots materializes the slots returned by blockFrame in write order.
+func decodeSlots(b []byte) []slot {
+	if len(b) == 0 {
+		return nil
 	}
-	return number, slots, nil
+	slots := make([]slot, len(b)/slotSize)
+	for i := range slots {
+		slots[i] = slot{Kind(b[0]), binary.BigEndian.Uint64(b[1:]), binary.BigEndian.Uint32(b[9:])}
+		b = b[slotSize:]
+	}
+	return slots
+}
+
+func decodeBlock(enc []byte) (uint64, []slot, error) {
+	number, b, err := blockFrame(enc)
+	if err != nil {
+		return 0, nil, err
+	}
+	return number, decodeSlots(b), nil
 }
 
 func (h *History) encoded(s slot) ([]byte, error) {
