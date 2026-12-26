@@ -19,7 +19,6 @@ package utils
 
 import (
 	"bufio"
-	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"errors"
@@ -48,6 +47,7 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/ethereum/go-ethereum/trie"
 	"github.com/urfave/cli/v2"
 )
 
@@ -239,11 +239,72 @@ func readList(filename string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return strings.Split(string(b), "\n"), nil
+	text := strings.ReplaceAll(string(b), "\r\n", "\n")
+	return strings.Split(strings.TrimSuffix(text, "\n"), "\n"), nil
+}
+
+// Keep a partial archive bounded by both count and an estimated payload
+// budget. A single larger record is flushed by itself.
+const (
+	historyBatchBlocks = 128
+	historyBatchBytes  = 8 * 1024 * 1024
+)
+
+type historyBatch struct {
+	chain  *core.BlockChain
+	forker *core.ForkChoice
+	start  time.Time
+
+	blocks types.Blocks
+	groups []types.Receipts
+	size   uint64
+}
+
+func (b *historyBatch) add(block *types.Block, receipts types.Receipts, size uint64) error {
+	if size > historyBatchBytes-b.size {
+		if err := b.flush(); err != nil {
+			return err
+		}
+	}
+	b.blocks = append(b.blocks, block)
+	b.groups = append(b.groups, receipts)
+	b.size += size
+	if len(b.blocks) == historyBatchBlocks || b.size >= historyBatchBytes {
+		return b.flush()
+	}
+	return nil
+}
+
+func (b *historyBatch) flush() error {
+	if len(b.blocks) == 0 {
+		return nil
+	}
+	// Keep the individual canonical header decisions. Only the bodies,
+	// receipts and their freezer sync are shared by adjacent blocks.
+	for _, block := range b.blocks {
+		status, err := b.chain.HeaderChain().InsertHeaderChain([]*types.Header{block.Header()}, b.start, b.forker)
+		if err != nil {
+			return fmt.Errorf("error inserting header %d: %w", block.NumberU64(), err)
+		}
+		if status != core.CanonStatTy {
+			return fmt.Errorf("error inserting header %d, not canon: %v", block.NumberU64(), status)
+		}
+	}
+	first, last := b.blocks[0], b.blocks[len(b.blocks)-1]
+	if pos, err := b.chain.InsertReceiptChain(b.blocks, b.groups, math.MaxUint64); err != nil {
+		return fmt.Errorf("error inserting bodies %d to %d (index %d): %w", first.NumberU64(), last.NumberU64(), pos, err)
+	}
+	if b.chain.CurrentSnapBlock().Hash() != last.Hash() {
+		return fmt.Errorf("history import stopped before block %d", last.NumberU64())
+	}
+	clear(b.blocks)
+	clear(b.groups)
+	b.blocks, b.groups, b.size = b.blocks[:0], b.groups[:0], 0
+	return nil
 }
 
 // ImportHistory imports Era1 files containing historical block information,
-// starting from genesis.
+// starting from genesis. A read or write error can leave a stored prefix.
 func ImportHistory(chain *core.BlockChain, db ethdb.Database, dir string, network string) error {
 	if chain.CurrentSnapBlock().Number.BitLen() != 0 {
 		return errors.New("history import only supported when starting from genesis")
@@ -251,6 +312,9 @@ func ImportHistory(chain *core.BlockChain, db ethdb.Database, dir string, networ
 	entries, err := era.ReadDir(dir, network)
 	if err != nil {
 		return fmt.Errorf("error reading %s: %w", dir, err)
+	}
+	if len(entries) == 0 {
+		return errors.New("no history archives found")
 	}
 	checksums, err := readList(path.Join(dir, "checksums.txt"))
 	if err != nil {
@@ -261,11 +325,12 @@ func ImportHistory(chain *core.BlockChain, db ethdb.Database, dir string, networ
 	}
 	var (
 		start    = time.Now()
-		reported = time.Now()
+		reported = start
 		imported = 0
-		forker   = core.NewForkChoice(chain, nil)
-		h        = sha256.New()
-		buf      = bytes.NewBuffer(nil)
+		parent   = chain.Genesis()
+		td       = parent.Difficulty()
+		hashes   = trie.NewStackTrie(nil)
+		batch    = historyBatch{chain: chain, forker: core.NewForkChoice(chain, nil), start: start}
 	)
 	for i, filename := range entries {
 		err := func() error {
@@ -274,63 +339,91 @@ func ImportHistory(chain *core.BlockChain, db ethdb.Database, dir string, networ
 				return fmt.Errorf("unable to open era: %w", err)
 			}
 			defer f.Close()
-
-			// Validate checksum.
+			h := sha256.New()
 			if _, err := io.Copy(h, f); err != nil {
 				return fmt.Errorf("unable to recalculate checksum: %w", err)
 			}
-			if have, want := common.BytesToHash(h.Sum(buf.Bytes()[:])).Hex(), checksums[i]; have != want {
+			if have, want := common.BytesToHash(h.Sum(nil)).Hex(), checksums[i]; have != want {
 				return fmt.Errorf("checksum mismatch: have %s, want %s", have, want)
 			}
-			h.Reset()
-			buf.Reset()
-
-			// Import all block data from Era1.
 			e, err := era.From(f)
 			if err != nil {
 				return fmt.Errorf("error opening era: %w", err)
+			}
+			if e.Count() == 0 || e.Count() > uint64(era.MaxEra1Size) {
+				return fmt.Errorf("invalid archive count %d", e.Count())
 			}
 			it, err := era.NewIterator(e)
 			if err != nil {
 				return fmt.Errorf("error making era reader: %w", err)
 			}
+			var seen uint64
 			for it.Next() {
-				block, err := it.Block()
+				if err := it.Error(); err != nil {
+					return fmt.Errorf("error reading archive entry %d: %w", seen, err)
+				}
+				block, receipts, err := it.BlockAndReceipts()
 				if err != nil {
 					return fmt.Errorf("error reading block %d: %w", it.Number(), err)
 				}
-				if block.Number().BitLen() == 0 {
-					continue // skip genesis
+				n := block.NumberU64()
+				if !block.Number().IsUint64() || n != it.Number() {
+					return fmt.Errorf("wrong block number at archive index %d", it.Number())
 				}
-				receipts, err := it.Receipts()
+				if n == 0 {
+					if i != 0 || seen != 0 || block.Hash() != parent.Hash() {
+						return errors.New("unexpected history genesis")
+					}
+				} else {
+					if parent.NumberU64() == math.MaxUint64 || n != parent.NumberU64()+1 || block.ParentHash() != parent.Hash() {
+						return fmt.Errorf("disconnected history block %d", n)
+					}
+					td.Add(td, block.Difficulty())
+				}
+				stored, err := it.TotalDifficulty()
 				if err != nil {
-					return fmt.Errorf("error reading receipts %d: %w", it.Number(), err)
+					return fmt.Errorf("error reading total difficulty at block %d: %w", n, err)
 				}
-				if status, err := chain.HeaderChain().InsertHeaderChain([]*types.Header{block.Header()}, start, forker); err != nil {
-					return fmt.Errorf("error inserting header %d: %w", it.Number(), err)
-				} else if status != core.CanonStatTy {
-					return fmt.Errorf("error inserting header %d, not canon: %v", it.Number(), status)
+				if stored.Cmp(td) != 0 {
+					return fmt.Errorf("total difficulty mismatch at block %d", n)
 				}
-				// All historical blocks belong in the ancient store.
-				if _, err := chain.InsertReceiptChain([]*types.Block{block}, []types.Receipts{receipts}, math.MaxUint64); err != nil {
-					return fmt.Errorf("error inserting body %d: %w", it.Number(), err)
+				if types.DeriveSha(block.Transactions(), hashes) != block.TxHash() || types.CalcUncleHash(block.Uncles()) != block.UncleHash() {
+					return fmt.Errorf("body mismatch at block %d", n)
 				}
-				imported += 1
-
-				// Give the user some feedback that something is happening.
+				if len(receipts) != len(block.Transactions()) || types.DeriveSha(receipts, hashes) != block.ReceiptHash() {
+					return fmt.Errorf("receipts mismatch at block %d", n)
+				}
+				seen++
+				if n == 0 {
+					continue
+				}
+				size := block.Size()
+				for _, receipt := range receipts {
+					size += uint64(receipt.Size())
+				}
+				if err := batch.add(block, receipts, size); err != nil {
+					return err
+				}
+				parent = block
+				imported++
 				if time.Since(reported) >= 8*time.Second {
-					log.Info("Importing Era files", "head", it.Number(), "imported", imported, "elapsed", common.PrettyDuration(time.Since(start)))
+					log.Info("Importing Era files", "head", n, "imported", imported, "elapsed", common.PrettyDuration(time.Since(start)))
 					imported = 0
 					reported = time.Now()
 				}
 			}
-			return nil
+			if err := it.Error(); err != nil {
+				return fmt.Errorf("error reading archive index: %w", err)
+			}
+			if seen != e.Count() {
+				return fmt.Errorf("incomplete archive: read %d of %d blocks", seen, e.Count())
+			}
+			return batch.flush()
 		}()
 		if err != nil {
-			return err
+			return fmt.Errorf("%s: %w", filename, err)
 		}
 	}
-
 	return nil
 }
 
@@ -403,13 +496,46 @@ func ExportAppendChain(blockchain *core.BlockChain, fn string, first uint64, las
 	return nil
 }
 
+// writeEra writes one nonempty chunk. Using offsets avoids incrementing
+// the block number past the largest possible height.
+func writeEra(bc *core.BlockChain, out io.Writer, first, last, step uint64) (common.Hash, error) {
+	w := era.NewBuilder(out)
+	for j := uint64(0); j < step && j <= last-first; j++ {
+		n := first + j
+		block := bc.GetBlockByNumber(n)
+		if block == nil {
+			return common.Hash{}, fmt.Errorf("export failed on #%d: not found", n)
+		}
+		receipts := bc.GetReceiptsByHash(block.Hash())
+		if receipts == nil {
+			return common.Hash{}, fmt.Errorf("export failed on #%d: receipts not found", n)
+		}
+		td := bc.GetTd(block.Hash(), n)
+		if td == nil {
+			return common.Hash{}, fmt.Errorf("export failed on #%d: total difficulty not found", n)
+		}
+		if err := w.Add(block, receipts, td); err != nil {
+			return common.Hash{}, err
+		}
+	}
+	return w.Finalize()
+}
+
 // ExportHistory exports blockchain history into the specified directory,
 // following the Era format.
 func ExportHistory(bc *core.BlockChain, dir string, first, last, step uint64) error {
+	if step == 0 || step > uint64(era.MaxEra1Size) {
+		return fmt.Errorf("invalid archive step %d", step)
+	}
 	log.Info("Exporting blockchain history", "dir", dir)
-	if head := bc.CurrentBlock().Number.Uint64(); head < last {
+	// History imports advance the snap head while the executed block may
+	// remain at genesis. Both heads have bodies and receipts.
+	if head := max(bc.CurrentBlock().Number.Uint64(), bc.CurrentSnapBlock().Number.Uint64()); head < last {
 		log.Warn("Last block beyond head, setting last = head", "head", head, "last", last)
 		last = head
+	}
+	if first > last {
+		return fmt.Errorf("empty history range %d to %d", first, last)
 	}
 	network := "unknown"
 	if name, ok := params.NetworkNames[bc.Config().GetChainID().String()]; ok {
@@ -418,75 +544,54 @@ func ExportHistory(bc *core.BlockChain, dir string, first, last, step uint64) er
 	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
 		return fmt.Errorf("error creating output directory: %w", err)
 	}
+	// Publish only complete files. A failed write must not appear as a
+	// numbered archive or truncate an existing checksum list.
+	staging, err := os.MkdirTemp(dir, ".history-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staging)
 	var (
 		start     = time.Now()
-		reported  = time.Now()
-		h         = sha256.New()
-		buf       = bytes.NewBuffer(nil)
+		reported  = start
+		temp      = path.Join(staging, "archive")
 		checksums []string
 	)
-	for i := first; i <= last; i += step {
-		err := func() error {
-			filename := path.Join(dir, era.Filename(network, int(i/step), common.Hash{}))
-			f, err := os.Create(filename)
-			if err != nil {
-				return fmt.Errorf("could not create era file: %w", err)
-			}
-			defer f.Close()
-
-			w := era.NewBuilder(f)
-			for j := uint64(0); j < step && j <= last-i; j++ {
-				var (
-					n     = i + j
-					block = bc.GetBlockByNumber(n)
-				)
-				if block == nil {
-					return fmt.Errorf("export failed on #%d: not found", n)
-				}
-				receipts := bc.GetReceiptsByHash(block.Hash())
-				if receipts == nil {
-					return fmt.Errorf("export failed on #%d: receipts not found", n)
-				}
-				td := bc.GetTd(block.Hash(), block.NumberU64())
-				if td == nil {
-					return fmt.Errorf("export failed on #%d: total difficulty not found", n)
-				}
-				if err := w.Add(block, receipts, td); err != nil {
-					return err
-				}
-			}
-			root, err := w.Finalize()
-			if err != nil {
-				return fmt.Errorf("export failed to finalize %d: %w", step/i, err)
-			}
-			// Set correct filename with root.
-			os.Rename(filename, path.Join(dir, era.Filename(network, int(i/step), root)))
-
-			// Compute checksum of entire Era1.
-			if _, err := f.Seek(0, io.SeekStart); err != nil {
-				return err
-			}
-			if _, err := io.Copy(h, f); err != nil {
-				return fmt.Errorf("unable to calculate checksum: %w", err)
-			}
-			checksums = append(checksums, common.BytesToHash(h.Sum(buf.Bytes()[:])).Hex())
-			h.Reset()
-			buf.Reset()
-			return nil
-		}()
+	for i := first; ; i += step {
+		// Hash the exact emitted bytes without rereading the file.
+		f, err := os.Create(temp)
 		if err != nil {
-			return err
+			return fmt.Errorf("could not create era file: %w", err)
 		}
+		h := sha256.New()
+		root, writeErr := writeEra(bc, io.MultiWriter(f, h), i, last, step)
+		closeErr := f.Close()
+		if writeErr != nil {
+			return fmt.Errorf("could not write archive starting at %d: %w", i, writeErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("could not close era file: %w", closeErr)
+		}
+		name := era.Filename(network, int(i/step), root)
+		if err := os.Rename(temp, path.Join(dir, name)); err != nil {
+			return fmt.Errorf("could not publish era file: %w", err)
+		}
+		checksums = append(checksums, common.BytesToHash(h.Sum(nil)).Hex())
 		if time.Since(reported) >= 8*time.Second {
 			log.Info("Exporting blocks", "exported", i, "elapsed", common.PrettyDuration(time.Since(start)))
 			reported = time.Now()
 		}
+		if last-i < step {
+			break
+		}
 	}
-
-	os.WriteFile(path.Join(dir, "checksums.txt"), []byte(strings.Join(checksums, "\n")), os.ModePerm)
-
+	if err := os.WriteFile(temp, []byte(strings.Join(checksums, "\n")), 0666); err != nil {
+		return fmt.Errorf("could not write checksums: %w", err)
+	}
+	if err := os.Rename(temp, path.Join(dir, "checksums.txt")); err != nil {
+		return fmt.Errorf("could not publish checksums: %w", err)
+	}
 	log.Info("Exported blockchain to", "dir", dir)
-
 	return nil
 }
 
