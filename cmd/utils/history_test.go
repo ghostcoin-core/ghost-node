@@ -36,7 +36,6 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/types/genesisT"
 	"github.com/ethereum/go-ethereum/trie"
-	"github.com/ethereum/go-ethereum/triedb"
 )
 
 var (
@@ -78,13 +77,16 @@ func TestHistoryImportAndExport(t *testing.T) {
 		g.AddTx(tx)
 	})
 
+	defer db.Close()
+
 	// Initialize BlockChain.
 	chain, err := core.NewBlockChain(db, nil, genesis, nil, ethash.NewFaker(), vm.Config{}, nil, nil)
 	if err != nil {
 		t.Fatalf("unable to initialize chain: %v", err)
 	}
+	defer chain.Stop()
 	if _, err := chain.InsertChain(blocks); err != nil {
-		t.Fatalf("error insterting chain: %v", err)
+		t.Fatalf("error inserting chain: %v", err)
 	}
 
 	// Make temp directory for era files.
@@ -107,7 +109,10 @@ func TestHistoryImportAndExport(t *testing.T) {
 	checksums := strings.Split(string(b), "\n")
 
 	// Verify each Era.
-	entries, _ := era.ReadDir(dir, "unknown")
+	entries, err := era.ReadDir(dir, "unknown")
+	if err != nil || len(entries) != len(checksums) {
+		t.Fatalf("reading exported history: %d entries, %d checksums, error %v", len(entries), len(checksums), err)
+	}
 	for i, filename := range entries {
 		func() {
 			f, err := os.Open(path.Join(dir, filename))
@@ -159,28 +164,54 @@ func TestHistoryImportAndExport(t *testing.T) {
 					t.Fatalf("receipt root %d mismatch: want %s, got %s", n, want.ReceiptHash(), got)
 				}
 			}
+			if err := it.Error(); err != nil {
+				t.Fatalf("reading exported archive: %v", err)
+			}
 		}()
 	}
 
-	// Now import Era.
-	freezer := t.TempDir()
-	db2, err := rawdb.NewDatabaseWithFreezer(rawdb.NewMemoryDatabase(), freezer, "", false)
-	if err != nil {
-		panic(err)
+	// A matching header alone does not establish where bodies and receipts
+	// were stored. Check the freezer and raw records after a fresh open too.
+	opts := rawdb.OpenOptions{Directory: t.TempDir(), AncientsDirectory: t.TempDir(), Cache: 16, Handles: 16}
+	check := func(load bool) {
+		db2, err := rawdb.Open(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db2.Close()
+		imported, err := core.NewBlockChain(db2, nil, genesis, nil, ethash.NewFaker(), vm.Config{}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer imported.Stop()
+		if load {
+			if err := ImportHistory(imported, db2, dir, "unknown"); err != nil {
+				t.Fatalf("failed to import chain: %v", err)
+			}
+		}
+		head := chain.CurrentHeader().Hash()
+		if imported.CurrentHeader().Hash() != head || imported.CurrentSnapBlock().Hash() != head {
+			t.Fatalf("imported head mismatch (load=%t)", load)
+		}
+		if frozen, err := db2.Ancients(); err != nil || frozen != count+1 {
+			t.Errorf("frozen records including genesis: got %d, want %d, error %v (load=%t)", frozen, count+1, err, load)
+		}
+		for n := uint64(0); n <= count; n++ {
+			hash := rawdb.ReadCanonicalHash(db, n)
+			if hash == (common.Hash{}) || hash != rawdb.ReadCanonicalHash(db2, n) {
+				t.Fatalf("canonical hash mismatch at %d (load=%t)", n, load)
+			}
+			if number := rawdb.ReadHeaderNumber(db2, hash); number == nil || *number != n {
+				t.Fatalf("missing header number at %d (load=%t)", n, load)
+			}
+			if !bytes.Equal(rawdb.ReadHeaderRLP(db, hash, n), rawdb.ReadHeaderRLP(db2, hash, n)) ||
+				!bytes.Equal(rawdb.ReadBodyRLP(db, hash, n), rawdb.ReadBodyRLP(db2, hash, n)) ||
+				!bytes.Equal(rawdb.ReadReceiptsRLP(db, hash, n), rawdb.ReadReceiptsRLP(db2, hash, n)) ||
+				!bytes.Equal(rawdb.ReadTdRLP(db, hash, n), rawdb.ReadTdRLP(db2, hash, n)) {
+				t.Fatalf("stored data mismatch at %d (load=%t)", n, load)
+			}
+		}
 	}
-	t.Cleanup(func() {
-		db2.Close()
-	})
-
-	core.MustCommitGenesis(db2, triedb.NewDatabase(db, triedb.HashDefaults), genesis)
-	imported, err := core.NewBlockChain(db2, nil, genesis, nil, ethash.NewFaker(), vm.Config{}, nil, nil)
-	if err != nil {
-		t.Fatalf("unable to initialize chain: %v", err)
-	}
-	if err := ImportHistory(imported, db2, dir, "unknown"); err != nil {
-		t.Fatalf("failed to import chain: %v", err)
-	}
-	if have, want := imported.CurrentHeader(), chain.CurrentHeader(); have.Hash() != want.Hash() {
-		t.Fatalf("imported chain does not match expected, have (%d, %s) want (%d, %s)", have.Number, have.Hash(), want.Number, want.Hash())
-	}
+	check(true)
+	check(false)
 }
