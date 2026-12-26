@@ -419,7 +419,16 @@ func (h *History) countAt(kind Kind, treeIndex, number uint64) (uint64, error) {
 func (h *History) pageRoots(kind Kind, treeIndex, count uint64) ([]common.Hash, error) {
 	pages := (count + PageLeaves - 1) / PageLeaves
 	roots := make([]common.Hash, 0, pages)
-	for pg := uint64(0); pg < pages; pg++ {
+	// Only scan full pages. A gap must be rebuilt before reading any later
+	// root, and the last partial page always comes from its leaves.
+	if full := count / PageLeaves; full >= minLeafScan {
+		n, err := rawdb.ReadGhostTreePageRootPrefix(h.db, uint8(kind), treeIndex, roots[:full])
+		if err != nil {
+			return nil, err
+		}
+		roots = roots[:n]
+	}
+	for pg := uint64(len(roots)); pg < pages; pg++ {
 		first := pg * PageLeaves
 		end := min(count, first+PageLeaves)
 		if end-first == PageLeaves {

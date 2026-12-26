@@ -20,12 +20,13 @@ import (
 	"bytes"
 	"encoding/binary"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/ethdb/leveldb"
 	"github.com/ethereum/go-ethereum/ethdb/pebble"
 )
 
-// GhostTreeLeafRange reads consecutive stored leaves. Release before
+// GhostTreeLeafRange reads consecutive tree records. Release before
 // starting any other database operation.
 type GhostTreeLeafRange struct {
 	it     ethdb.Iterator
@@ -36,6 +37,45 @@ type GhostTreeLeafRange struct {
 // Other stores use point reads. In particular, the in-memory iterator copies
 // and sorts all matching keys and would make a page depend on tree size.
 func OpenGhostTreeLeafRange(db ethdb.Database, kind uint8, treeIndex uint64, first uint32) (*GhostTreeLeafRange, error) {
+	return openGhostTreeRange(db, ghostTreeLeafPrefix, kind, treeIndex, first)
+}
+
+// ReadGhostTreePageRootPrefix copies consecutive full page roots from
+// page zero. Resume point reads at the first root not copied, including a
+// missing or malformed value or an unsupported store. The caller keeps
+// the history stable. No iterator survives a return or a batch boundary.
+func ReadGhostTreePageRootPrefix(db ethdb.Database, kind uint8, treeIndex uint64, dst []common.Hash) (int, error) {
+	if uint64(len(dst)) > 1<<32 {
+		return 0, nil // Page numbers must fit the key suffix.
+	}
+	for first := 0; first < len(dst); {
+		end := first + min(4096, len(dst)-first)
+		reader, err := openGhostTreeRange(db, ghostTreePageRootPrefix, kind, treeIndex, uint32(first))
+		if err != nil || reader == nil {
+			return first, err
+		}
+		next, err := reader.copyPageRoots(dst, first, end)
+		if err != nil || next != end {
+			return next, err
+		}
+		first = end
+	}
+	return len(dst), nil
+}
+
+func (r *GhostTreeLeafRange) copyPageRoots(dst []common.Hash, first, end int) (int, error) {
+	defer r.Release()
+	for i := first; i < end; i++ {
+		data, err := r.Next(uint32(i))
+		if err != nil || len(data) != common.HashLength {
+			return i, err
+		}
+		copy(dst[i][:], data)
+	}
+	return end, nil
+}
+
+func openGhostTreeRange(db ethdb.Database, family []byte, kind uint8, treeIndex uint64, first uint32) (*GhostTreeLeafRange, error) {
 	var kv ethdb.KeyValueStore
 	switch d := db.(type) {
 	case *freezerdb:
@@ -50,7 +90,7 @@ func OpenGhostTreeLeafRange(db ethdb.Database, kind uint8, treeIndex uint64, fir
 	default:
 		return nil, nil
 	}
-	key := ghostTreeLeafKey(kind, treeIndex, first)
+	key := ghostTreeKey(family, kind, treeIndex, first)
 	offset := len(key) - 4
 	prefix, start := key[:offset:offset], key[offset:]
 	var it ethdb.Iterator
