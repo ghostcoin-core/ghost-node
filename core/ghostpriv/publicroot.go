@@ -272,6 +272,16 @@ func (r *PublicRoot) MarshalBinary() ([]byte, error) {
 // 1 and the exact length of that count (ErrPublicRootLength) and version 1
 // (ErrPublicRootVersion). The chain id is checked by CheckPublicRoot.
 func DecodePublicRoot(envelope []byte) (*PublicRoot, error) {
+	r, err := decodePublicRoot(envelope)
+	if err == nil {
+		r.Proof = common.CopyBytes(r.Proof)
+	}
+	return r, err
+}
+
+// decodePublicRoot leaves Proof in the envelope. Copy it before returning
+// a view of caller-owned input. Bindings always have their own storage.
+func decodePublicRoot(envelope []byte) (*PublicRoot, error) {
 	if len(envelope) < 1+types.GhostPublicRootFixedSize || envelope[0] != types.GhostPublicRootTxType {
 		return nil, fmt.Errorf("%w: %d bytes", ErrPublicRootLength, len(envelope))
 	}
@@ -286,7 +296,7 @@ func DecodePublicRoot(envelope []byte) (*PublicRoot, error) {
 	r := &PublicRoot{
 		Version:  binary.BigEndian.Uint16(p[offRootVersion:]),
 		ChainID:  binary.BigEndian.Uint64(p[offRootChainID:]),
-		Proof:    common.CopyBytes(p[offRootProof:offRootBindings]),
+		Proof:    p[offRootProof:offRootBindings:offRootBindings],
 		Bindings: make([]types.GhostBinding, n),
 	}
 	if r.Version != PublicRootVersion {
@@ -303,6 +313,17 @@ func DecodePublicRoot(envelope []byte) (*PublicRoot, error) {
 // fails closed with ErrPublicRootUnsupported; a proof it refuses is
 // ErrPublicRootProof.
 func VerifyPublicRoot(verifier Verifier, in *PublicRootInputs, proof []byte) error {
+	return verifyPublicRoot(verifier, in, proof, copyRootProof)
+}
+
+const (
+	copyRootProof     = false
+	transferRootProof = true
+)
+
+// A transferable proof is exclusively owned and has no capacity beyond
+// the proof. All other proofs must be copied before calling the verifier.
+func verifyPublicRoot(verifier Verifier, in *PublicRootInputs, proof []byte, transfer bool) error {
 	if verifier == nil {
 		verifier = DefaultVerifier()
 	}
@@ -310,7 +331,10 @@ func VerifyPublicRoot(verifier Verifier, in *PublicRootInputs, proof []byte) err
 	if !ok {
 		return fmt.Errorf("%w: %T", ErrPublicRootUnsupported, verifier)
 	}
-	if err := rv.VerifyPublicRoot(in, common.CopyBytes(proof)); err != nil {
+	if !transfer {
+		proof = common.CopyBytes(proof)
+	}
+	if err := rv.VerifyPublicRoot(in, proof); err != nil {
 		return fmt.Errorf("%w: %w", ErrPublicRootProof, err)
 	}
 	return nil
@@ -329,23 +353,47 @@ func CheckPublicRoot(env *BlockEnv, verifier Verifier, envelope []byte, bindings
 	if err != nil {
 		return nil, err
 	}
-	if env == nil || env.ChainID == nil || !env.ChainID.IsUint64() {
-		return nil, fmt.Errorf("%w: no chain id", ErrPublicRootChainID)
-	}
-	chainID := env.ChainID.Uint64()
-	if r.ChainID != chainID {
-		return nil, fmt.Errorf("%w: have %d, chain %d", ErrPublicRootChainID, r.ChainID, chainID)
-	}
-	if len(r.Bindings) != len(bindings) {
-		return nil, fmt.Errorf("%w: root of %d, block of %d", ErrPublicRootCount, len(r.Bindings), len(bindings))
-	}
-	for i := range bindings {
-		if r.Bindings[i] != bindings[i] {
-			return nil, fmt.Errorf("%w: binding %d of the root is not the block's", ErrPublicRootBinding, i)
-		}
-	}
-	if err := VerifyPublicRoot(verifier, NewPublicRootInputs(chainID, env.Genesis, bindings), r.Proof); err != nil {
+	if err := checkPublicRoot(env, verifier, r, bindings, copyRootProof); err != nil {
 		return nil, err
 	}
 	return r, nil
+}
+
+// CheckPublicRootForBlock checks the transaction's public root and returns
+// only its verified bindings for use by the remaining transactions. A valid
+// root always has at least one binding. The transaction accessor makes a
+// private envelope copy. Its proof can be transferred to the verifier
+// because the decoded bindings have separate storage.
+func CheckPublicRootForBlock(env *BlockEnv, verifier Verifier, tx *types.Transaction, bindings []types.GhostBinding) ([]types.GhostBinding, error) {
+	var envelope []byte
+	if tx != nil {
+		envelope = tx.GhostPublicRootEnvelope()
+	}
+	r, err := decodePublicRoot(envelope)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPublicRoot(env, verifier, r, bindings, transferRootProof); err != nil {
+		return nil, err
+	}
+	return r.Bindings, nil
+}
+
+func checkPublicRoot(env *BlockEnv, verifier Verifier, r *PublicRoot, bindings []types.GhostBinding, transfer bool) error {
+	if env == nil || env.ChainID == nil || !env.ChainID.IsUint64() {
+		return fmt.Errorf("%w: no chain id", ErrPublicRootChainID)
+	}
+	chainID := env.ChainID.Uint64()
+	if r.ChainID != chainID {
+		return fmt.Errorf("%w: have %d, chain %d", ErrPublicRootChainID, r.ChainID, chainID)
+	}
+	if len(r.Bindings) != len(bindings) {
+		return fmt.Errorf("%w: root of %d, block of %d", ErrPublicRootCount, len(r.Bindings), len(bindings))
+	}
+	for i := range bindings {
+		if r.Bindings[i] != bindings[i] {
+			return fmt.Errorf("%w: binding %d of the root is not the block's", ErrPublicRootBinding, i)
+		}
+	}
+	return verifyPublicRoot(verifier, NewPublicRootInputs(chainID, env.Genesis, bindings), r.Proof, transfer)
 }
