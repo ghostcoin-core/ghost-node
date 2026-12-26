@@ -335,6 +335,10 @@ func DecodeBundle(envelope []byte) (*Bundle, error) {
 // the default verifier when nil. A verifier that is no BundleVerifier fails
 // closed with ErrBundleUnsupported; a proof it refuses is ErrBundleProof.
 func VerifyBundleRoot(verifier Verifier, in *BundleInputs, proof []byte) error {
+	return verifyBundleRoot(verifier, in, &proof, keepDecodedProof)
+}
+
+func verifyBundleRoot(verifier Verifier, in *BundleInputs, proof *[]byte, transfer bool) error {
 	if verifier == nil {
 		verifier = DefaultVerifier()
 	}
@@ -342,7 +346,7 @@ func VerifyBundleRoot(verifier Verifier, in *BundleInputs, proof []byte) error {
 	if !ok {
 		return fmt.Errorf("%w: %T", ErrBundleUnsupported, verifier)
 	}
-	if err := bv.VerifyBundle(in, common.CopyBytes(proof)); err != nil {
+	if err := bv.VerifyBundle(in, verifierProof(proof, transfer)); err != nil {
 		return fmt.Errorf("%w: %w", ErrBundleProof, err)
 	}
 	return nil
@@ -354,6 +358,10 @@ func VerifyBundleRoot(verifier Verifier, in *BundleInputs, proof []byte) error {
 // node builds from the bundle (ErrBundleUnsupported, ErrBundleProof). It
 // returns the decoded bundle. It changes nothing.
 func CheckBundle(env *BlockEnv, verifier Verifier, envelope []byte) (*Bundle, error) {
+	return checkBundle(env, verifier, envelope, keepDecodedProof)
+}
+
+func checkBundle(env *BlockEnv, verifier Verifier, envelope []byte, transfer bool) (*Bundle, error) {
 	b, err := DecodeBundle(envelope)
 	if err != nil {
 		return nil, err
@@ -373,7 +381,7 @@ func CheckBundle(env *BlockEnv, verifier Verifier, envelope []byte) (*Bundle, er
 			return nil, fmt.Errorf("%w: body %d has %d, chain %d", ErrBundleChainID, i, r.ChainID, chainID)
 		}
 	}
-	if err := VerifyBundleRoot(verifier, b.Inputs(chainID, env.Genesis), b.Proof); err != nil {
+	if err := verifyBundleRoot(verifier, b.Inputs(chainID, env.Genesis), &b.Proof, transfer); err != nil {
 		return nil, err
 	}
 	return b, nil
@@ -415,7 +423,7 @@ func ApplyBundleForPacking(st StateDB, env *BlockEnv, verifier Verifier, envelop
 }
 
 func applyBundle(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte, requireCoverage bool) ([]BundleSkip, error) {
-	b, err := CheckBundle(env, verifier, envelope)
+	b, err := checkBundle(env, verifier, envelope, transferDecodedProof)
 	if err != nil {
 		return nil, err
 	}
