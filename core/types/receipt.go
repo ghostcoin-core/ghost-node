@@ -283,6 +283,19 @@ func (r *ReceiptForStorage) EncodeRLP(_w io.Writer) error {
 // DecodeRLP implements rlp.Decoder, and loads both consensus and implementation
 // fields of a receipt from an RLP stream.
 func (r *ReceiptForStorage) DecodeRLP(s *rlp.Stream) error {
+	if err := (*ReceiptForHistory)(r).DecodeRLP(s); err != nil {
+		return err
+	}
+	r.Bloom = CreateBloom(Receipts{(*Receipt)(r)})
+	return nil
+}
+
+// ReceiptForHistory decodes stored receipts for tree history. Use fresh
+// storage for each batch. Only the stored fields are populated.
+type ReceiptForHistory Receipt
+
+// DecodeRLP checks the status and reads the stored fields without deriving a bloom.
+func (r *ReceiptForHistory) DecodeRLP(s *rlp.Stream) error {
 	var stored storedReceiptRLP
 	if err := s.Decode(&stored); err != nil {
 		return err
@@ -292,8 +305,6 @@ func (r *ReceiptForStorage) DecodeRLP(s *rlp.Stream) error {
 	}
 	r.CumulativeGasUsed = stored.CumulativeGasUsed
 	r.Logs = stored.Logs
-	r.Bloom = CreateBloom(Receipts{(*Receipt)(r)})
-
 	return nil
 }
 
