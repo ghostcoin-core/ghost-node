@@ -1116,7 +1116,7 @@ func (bc *BlockChain) treeRecords(header *types.Header) ([]ghosttree.Record, err
 	if len(body.Transactions) == 0 {
 		return nil, nil
 	}
-	receipts := rawdb.ReadRawReceipts(bc.db, hash, number)
+	receipts := rawdb.ReadHistoryReceipts(bc.db, hash, number, len(body.Transactions))
 	if len(receipts) != len(body.Transactions) {
 		return nil, fmt.Errorf("%d receipts for %d transactions in block %d", len(receipts), len(body.Transactions), number)
 	}

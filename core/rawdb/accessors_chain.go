@@ -591,6 +591,32 @@ func ReadReceiptsRLP(db ethdb.Reader, hash common.Hash, number uint64) rlp.RawVa
 func ReadRawReceipts(db ethdb.Reader, hash common.Hash, number uint64) types.Receipts {
 	// Retrieve the flattened receipt slice
 	data := ReadReceiptsRLP(db, hash, number)
+	return decodeRawReceipts(data, hash)
+}
+
+// ReadHistoryReceipts reads and validates stored receipts for tree history.
+// The transaction count is a sizing hint. Always compare it with the result
+// length. The caller must not rely on the derived bloom or other metadata.
+func ReadHistoryReceipts(db ethdb.Reader, hash common.Hash, number uint64, count int) types.Receipts {
+	data := ReadReceiptsRLP(db, hash, number)
+	// A receipt needs at least a list header and three encoded fields.
+	// RLP probes one more slot before stopping at the end of the list.
+	if count > 0 && count <= len(data)/4 {
+		rows := make([]types.ReceiptForHistory, 0, count+1)
+		if rlp.DecodeBytes(data, &rows) == nil {
+			out := make(types.Receipts, len(rows))
+			for i := range rows {
+				out[i] = (*types.Receipt)(&rows[i])
+			}
+			return out
+		}
+	}
+	// Preserve the original error context on malformed input. Decode the
+	// same bytes, including when the block has moved to the freezer.
+	return decodeRawReceipts(data, hash)
+}
+
+func decodeRawReceipts(data []byte, hash common.Hash) types.Receipts {
 	if len(data) == 0 {
 		return nil
 	}
