@@ -48,7 +48,7 @@ func TestRestoreFrontierMatchesTreeState(t *testing.T) {
 					t.Fatal("wrong completed page")
 				}
 				if i < 64 || i&(i+1) == 0 || i >= PageLeaves-2 {
-					if got, want := s.restoreRoot(p, k), mustRoot(t, p, st, k); got != want {
+					if got, want := s.frontierRoot(p, k), mustRoot(t, p, st, k); got != want {
 						t.Fatalf("%v depth %d at %d: %x, want %x", k, depth, len(leaves), got, want)
 					}
 				}

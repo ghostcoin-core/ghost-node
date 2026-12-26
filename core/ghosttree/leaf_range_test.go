@@ -74,7 +74,7 @@ func writeLeafHistory(t testing.TB, h *History, n, seed int) common.Hash {
 			records = append(records, Record{Kind: CoinMarkers, Leaf: leaf})
 		}
 	}
-	coin, data, marker := s.restoreRoot(Release, Coin), EmptyRoot(Data), EmptyMarkerSetRoot
+	coin, data, marker := s.frontierRoot(Release, Coin), EmptyRoot(Data), EmptyMarkerSetRoot
 	header := &types.Header{Number: big.NewInt(1), Difficulty: big.NewInt(1), BaseFee: big.NewInt(1), CoinTreeRoot: &coin, DataTreeRoot: &data, DataMarkerRoot: &marker}
 	anchor := header.Hash()
 	rawdb.WriteHeader(h.db, header)
