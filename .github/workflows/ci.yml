@@ -124,6 +124,10 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: bash build/ci-gate.sh unit "$SHARD"
+      - name: Test disconnected signing and recovery with disposable fixtures
+        if: matrix.shard == 'install'
+        working-directory: install/recovery
+        run: go test -mod=readonly ./...
 
   unit:
     name: unit

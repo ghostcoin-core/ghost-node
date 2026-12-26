@@ -27,7 +27,7 @@
 # StartInterval) unless GHOST_NO_UPDATE=1 is set at install time. An update
 # first authenticates the new install.sh with its own pinned ghost-verify.
 # Every numbered release needs current offline approval and the approved
-# online key's signature over exactly the same bytes. An update also
+# release key's signature over exactly the same bytes. An update also
 # refuses a release whose build number (release_build, below) is below the
 # installed one. Only then does it run that install.sh with --update, which
 # passes the same checks as an install with the newest release's own pins,

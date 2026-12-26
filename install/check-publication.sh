@@ -21,7 +21,11 @@ run=$(gh api "$repo/actions/runs/$CANDIDATE")
 candidate_file=$(gh api "$repo/actions/artifacts/$ARTIFACT")
 # shellcheck source=install/review-policy.sh
 source "$(dirname "$0")/review-policy.sh"
-if [[ $review_app == team ]]; then
+if [[ $review_app == offline ]]; then
+  [[ $GITHUB_REPOSITORY == ghostcoin-core/ghost-node ]] || refuse "wrong release repository"
+  "$RUNNER_TEMP/checkcandidate" verify dist || refuse "invalid offline release decision"
+  reviews='[]'
+elif [[ $review_app == team ]]; then
   reviews=$(gh api "$repo/actions/runs/$GITHUB_RUN_ID/approvals")
 else
   review_context "$(jq -er .digest <<<"$candidate_file")" || refuse "unconfigured app or missing artifact digest"

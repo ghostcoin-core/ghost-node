@@ -25,9 +25,19 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/install/internal/approval"
+	"github.com/ethereum/go-ethereum/install/internal/handoff"
 )
 
 func run() error {
+	if len(os.Args) == 3 {
+		r := handoff.Release{Tag: os.Getenv("TAG"), Commit: os.Getenv("SHA"), Run: os.Getenv("CANDIDATE"), Artifact: os.Getenv("ARTIFACT")}
+		switch os.Args[1] {
+		case "stage":
+			return r.Stage(os.Args[2], "install", os.Getenv("RELEASE_BUNDLE"), time.Now())
+		case "verify":
+			return r.VerifyStaged(os.Args[2], "install", os.Getenv("RELEASE_BUNDLE"), time.Now())
+		}
+	}
 	if len(os.Args) != 2 {
 		return fmt.Errorf("usage: checkcandidate <staged-installer>")
 	}

@@ -1,6 +1,6 @@
 # Independent release approval
 
-Build this command separately from the online signer recovery command.
+Build this command separately from the release signer recovery command.
 It has no network or publishing step. It emits a recovery response, a
 public receipt, one offline signature or a verified pair of signatures.
 The enrolled installer and the protected release job still enforce their
@@ -10,7 +10,7 @@ this tool.
 ## Equipment and trust
 
 Follow the [disconnected console precautions](../README.md). Use different
-offline devices for the two approval keys. The online release signer,
+offline devices for the two approval keys. The offline release signer,
 repository administrators, hosting and build machines must not control
 either device. Use a separate witness machine. Keep all three private
 keys, the encrypted backups and their paper codes off exchange media.
@@ -44,7 +44,7 @@ Stop if any of those conditions is uncertain.
    A failure requires a new directory. Never discard a working copy.
 2. Transfer only `ed25519.pub` and `slh-dsa.pub` to the witness. Check
    the complete public files independently with the custodians. Obtain
-   the authenticated online `release-key.pub` separately. Run
+   the authenticated release `release-key.pub` separately. Run
    `./offline-approval join release-key.pub ed25519.pub slh-dsa.pub pin`.
    Verify both parts of the displayed pin with each originating device.
    Record it and its digest on a separate trusted medium. The digest
@@ -76,7 +76,7 @@ An unconfigured source tree cannot produce an approvable installer.
 ## Review a release
 
 Independently authenticate the protected revision, candidate run and
-artifact, published history including older tags, online public key and
+artifact, published history including older tags, release public key and
 release time. Confirm the source has already enrolled the exact pin.
 Rebuild the pinned sources on clean, separately controlled builders using
 the versions and targets in the [release workflow](../../../.github/workflows/release.yml).
@@ -124,8 +124,9 @@ Return only the signatures. On the witness use the same trusted inputs.
 ```
 
 The result is the raw detached approval. The command rechecks both
-signatures and the online public key with the production verifier.
-Follow the independent environment approval steps in the release
-procedure. A recovery response cannot be used as release approval.
+signatures and the release public key with the production verifier.
+On the disconnected release device, place the public signature pair
+beside the approved installer as `install.sh.root.sig`. Then follow the
+[offline signing procedure](../../../docs/emergency-release.md#how-a-release-is-cut). A recovery response cannot be used as release approval.
 No command here publishes an asset, changes an installed node or
 authorizes a downgrade.

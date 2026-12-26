@@ -4,7 +4,7 @@ name: Release
 # setup files still refuse installation until the node supports that target.
 # A tag prepares the complete candidate. Publication requires approval of the
 # exact installer bytes under the independently pinned offline authority and
-# a separate online signature. A merge to main publishes nothing.
+# a separate offline release signature. A merge to main publishes nothing.
 #
 # A tag cannot enter the signing environment. The separate, manually
 # dispatched workflow in publish.yml runs only from protected main.
@@ -45,6 +45,8 @@ on:
       - .github/workflows/release.yml
       - .github/workflows/publish.yml
       - install/checkcandidate/**
+      - install/internal/handoff/**
+      - install/recovery/sign/**
       - install/check-publication.sh
       - install/publish-checked.sh
       - install/install.sh

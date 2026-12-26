@@ -49,6 +49,9 @@ func TestPublishedInventory(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if file == "review-policy.sh" {
+					data = []byte(strings.Replace(string(data), "review_app=offline", "review_app=team", 1))
+				}
 				write(target, data)
 			}
 			write("sleep", []byte("#!/bin/sh\nexit 0\n"))

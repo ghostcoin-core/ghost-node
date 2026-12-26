@@ -1,4 +1,4 @@
-# Recovering the online release signer
+# Recovering the offline release signer
 
 This procedure checks an encrypted backup against a previously authenticated
 Ed25519 public key. It creates no signing key and grants no release approval.

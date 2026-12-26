@@ -16,7 +16,7 @@ Use the [disconnected approval procedure](../install/recovery/authority/README.m
 for separate key generation, witnessed recovery and review on each device.
 Under independent offline custody, keep an Ed25519 approval key and a
 [SLH-DSA-SHAKE-128s](https://csrc.nist.gov/pubs/fips/205/final) approval
-key. Keep both separate from the online Ed25519 release signer, build
+key. Keep both separate from the separate offline Ed25519 release signer, build
 machines, hosting accounts and repository administrators. The approval
 keys must be generated independently. Never upload either private key.
 Before enrollment, recover each key on an isolated machine from its
@@ -30,11 +30,12 @@ Ed25519 DER SubjectPublicKeyInfo and the standard padded base64 of the
 `install/winsetup/approval.go` to that pin. Authenticate the pin by a
 separate channel. Refuse any classical-only pin or signature.
 
-Allow only the protected `main` branch in the release environment. Require
-independent reviewers, prevent self-review and prohibit bypass. Restrict
-publication access, require two-factor sign-in and check the settings
-separately. A different account is necessary but does not establish
-independent custody.
+Keep publication disabled during enrollment. Restrict the release environment
+to protected main, prohibit administrator bypass and require two-factor
+sign-in for organization members. Keep existing reviewer restrictions until
+the replacement has passed an isolated rehearsal and real offline custody
+and recovery have been verified. The offline policy verifies the independent
+signatures directly. An account login cannot supply an approval.
 
 ### First installation and migration
 
@@ -72,7 +73,7 @@ The release and offline tools both package the two programs with the
 same build file and fixed archive headers. Rebuild with the pinned
 toolchain. Identical packaging cannot make different binaries agree.
 
-## Online signing key recovery
+## Release signing key recovery
 
 Use the [disconnected recovery exercise](../install/recovery/README.md)
 to check an encrypted backup against the independently trusted release
@@ -82,11 +83,38 @@ the recovery of both offline approval keys.
 
 ## Who signs
 
-The offline custodian approves the exact installer. The release workflow
-signs the files with the online Ed25519 key corresponding to
-[the release public key](../install/release-key.pub). Keep the online key
-in the protected `release` environment. Require two-factor authentication
-for organization members and an independent reviewer for publication.
+Use three separate disconnected devices. Two sign the exact installer
+under the [independent approval procedure](../install/recovery/authority/README.md).
+The third signs the approved files and a statement binding all signatures
+to the repository, commit, version, candidate run and artifact. GitHub
+receives public signatures only. No approval service is required.
+
+Rotate any previously hosted release key before activating this workflow.
+On the separate release signing device, use a fresh private directory
+on encrypted offline storage. Follow the [console and backup procedure](../install/recovery/README.md).
+Never transfer a private key to an exchange volume, build host or repository.
+
+```sh
+umask 077
+mkdir private && openssl genpkey -algorithm ED25519 -out private/release.pem
+openssl pkey -in private/release.pem -pubout -out release-key.pub
+```
+
+Independently authenticate the public fingerprint, verify recovery and
+enroll the public key in the installer, release public file and associated
+pins together. Preserve the migration controls for existing installations.
+After verifying the replacement and backup, retire old hosted credentials
+through the authorized process. Do not re-enable publication while any
+release private key is available to Actions.
+
+From independently authenticated sources in `install/recovery`, build the
+signer with the pinned Go version and verified offline dependencies.
+
+```sh
+go mod verify
+go test -mod=readonly ./...
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -mod=readonly -o offline-sign ./sign
+```
 
 ## How a release is cut
 
@@ -107,23 +135,32 @@ for organization members and an independent reviewer for publication.
    pure SLH-DSA-SHAKE-128s signature, in that order. Use the ASCII context
    `ghost-node/installer-approval/v1` only for SLH-DSA. The result is
    `install.sh.root.sig`. Neither signature is optional.
-4. Transfer only that signature as one line of base64 to the protected
-   `release` environment setting `GHOST_UPDATE_APPROVAL_B64` before the
-   deployment is approved. The approval is public. It is bound to exactly
-   one installer, including its issue time. A new candidate needs fresh
-   review and approval. Overlapping releases must be serialized.
-5. Start the [publication workflow](../.github/workflows/publish.yml)
-   on protected `main` with the tag, candidate run ID and artifact ID.
-   The independent environment reviewer checks the exact candidate and
-   approves the matching run. The reviewer must differ from both the
-   publisher and the people who started the candidate build. Start a
-   fresh publication for a retry. A moved branch needs a new candidate.
-   Publication checks the recorded approval, source, artifact, build
-   order and offline approval against the reviewed source and downloaded
-   candidate before using `GHOST_RELEASE_SIGNING_KEY`. The online signer
-   produces a separate raw `.sig` for each file. The published assets
-   include `install.sh.root.sig` and `SHA256SUMS`. Verify the published
-   bytes independently. Remove the spent approval from the environment.
+4. On the release signing device, use a read-only staging directory
+   containing the 13 independently verified candidate files and
+   `install.sh.root.sig`. From the root of the trusted source checkout,
+   run the following command with the reviewed version, full commit,
+   numeric candidate run and immutable artifact ID. Verify the displayed
+   values on the local console. Never execute a candidate file.
+
+   ```sh
+   offline-sign "$TAG" "$COMMIT" "$RUN" "$ARTIFACT" "$STAGED" "$PRIVATE_KEY_PATH" signatures.txt
+   ```
+
+   Only transfer the one-line **public** bundle back. The publisher
+   verifies both authority signatures, each file signature and the
+   binding to this candidate. A new artifact needs a new bundle.
+5. Dispatch the [publication workflow](../.github/workflows/publish.yml)
+   on protected main with the four public inputs. Check the destination
+   and identity before submitting. Keep publication serialized.
+
+   ```sh
+   gh workflow run publish.yml --ref main -f tag="$TAG" -f candidate_run="$RUN" \
+     -f artifact="$ARTIFACT" -f signatures="$(cat signatures.txt)"
+   ```
+
+   The workflow cannot sign files. It rechecks the exact release before
+   draft creation and again before publication. Start a fresh dispatch
+   for a retry. A moved branch requires a new candidate and signatures.
 
 ### Verify the published files
 
@@ -152,7 +189,7 @@ prepare a higher release with fresh approval. Never reuse a tag.
 The scheduled updater uses its own pinned checker and offline public key
 to authenticate the new installer **before** executing it. All three signatures
 must match the same bytes. Offline approval authorizes the embedded
-online key only for that installer and the files it pins. A numbered
+release key only for that installer and the files it pins. A numbered
 installer repeats the checks on its own release, compares its running
 installer body and checks the archive hash and signature before unpacking.
 Each update records the build,
@@ -173,19 +210,19 @@ installs and updates to that release. It does not stop a running node or
 prevent checking a newer release after a long absence. An approval cannot
 guarantee availability or prove that the newest release was served.
 
-## Revoking an online release key
+## Revoking a release key
 
 1. Suspend publication and investigate the affected builds. Disable the
    affected signer, withdraw access to the release environment, revoke
    associated credentials and restore control of the build and publication
    accounts. Preserve the signed artifacts and audit records.
-2. Stop approving that key. Independently verify a replacement online key.
+2. Stop approving that key. Independently verify a replacement offline key.
    Change the reviewed public key file, installer and matching pins together,
    keep the offline authority unchanged, and provision the replacement
-   signer through the protected release environment.
+   signer on a separate disconnected device.
 3. Publish a higher build through the procedure above. The installed
    checker accepts the replacement only with the offline authority's
-   approval of the exact new installer. A signature from the old online key
+   approval of the exact new installer. A signature from the old release key
    alone cannot authorize another build. Previously approved bytes can
    remain usable until expiry on nodes that have not advanced past them.
    Revocation therefore takes effect at different times on different nodes.
@@ -220,64 +257,8 @@ Release signing is not chain authority. Network participants
 choose the consensus rules they run. Automatic updates can be disabled at
 installation with `GHOST_NO_UPDATE=1`.
 
-## Automated deployment approval
+## Optional additional review
 
-The independent deployment reviewer can be a dedicated GitHub App.
-This changes only step 5. Both disconnected signatures, the witnessed
-recovery procedure and the separate online release signature remain required.
-Neither the controller nor GitHub receives offline private keys, recovery
-receipts, backup codes or access to a signing device.
-
-### Enrollment
-
-Keep publication disabled during enrollment. The default
-[review policy](../install/review-policy.sh) requires the existing team.
-Use a separately administered controller with its own approved source
-checkout and build inputs. The publisher, build service and repository
-administrators must not control its application credentials or files.
-
-1. Install a dedicated [deployment protection app](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/create-custom-protection-rules)
-   only on the node repository. It needs Actions and Contents read,
-   Checks and Deployments write. Keep its private key outside this
-   repository and Actions. Use short-lived installation tokens.
-2. Enable its custom rule on the protected release environment. Retain
-   the team gate while checking the rule. Through a reviewed source
-   change set `review_app` to the numeric app ID, not the installation
-   ID. Never select the approver through dispatch inputs. App mode
-   refuses team approvals and requires the enrolled app's check.
-3. Rehearse with disposable credentials and no publication key in an
-   isolated environment. Verify denial on mismatches and loss of the
-   controller. Only transition away from the team gate once the custom
-   rule and app identity have been independently verified. Preserve
-   branch restrictions and prohibit administrator bypass. Disable
-   publication before rotating or retiring a controller.
-
-### Controller
-
-Run on Linux from the independently authenticated exact revision, with
-its Go dependencies already cached, GitHub CLI, Python 3, Bash and jq.
-Prepare a separate flat directory of the 13 unsigned files following the
-release workflow's build and packaging steps. Use the independently
-confirmed issue timestamp in place of the workflow clock. Include the
-patched installer, both launchers, both Windows setup files, four archives
-and four verifiers. This is distinct from the disconnected reviewer's
-unpacked input directory. Never populate it from the candidate download.
-
-With an installation token injected as GH_TOKEN, invoke once per waiting
-request from a serialized controller. The final argument is the public
-binary signature pair already returned from the offline ceremony.
-
-```sh
-bash install/review-release.sh waiting /review/dist /review/install.sh.root.sig
-```
-
-An authenticated deployment webhook handler may supply the numeric run ID
-instead of `waiting`. Neither mode checks out a requested revision. The
-controller checks the exact protected source, run, tag and artifact digest,
-compares every byte to its own payload and verifies the offline authorization
-before reporting success. The publisher rechecks the app's decision before
-signing and publication. A repeated delivery can resume a matching decision.
-Never approve ambiguous, missing or conflicting records. The controller
-does not publish or hold the online release key.
-
-For a dedicated Linux host, see the [systemd controller](../install/controller/README.md).
+The [controller](../install/controller/README.md) remains dormant under the
+offline policy. Switching the source policy to a team or app would require
+a separate reviewed change. Neither can generate the mandatory signatures.

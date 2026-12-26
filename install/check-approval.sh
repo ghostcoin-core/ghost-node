@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the offline approval before allowing the online signing step.
+# Check the offline approval before accepting the release.
 # Run from the reviewed source tree with an untrusted candidate directory.
 set -euo pipefail
 export LC_ALL=C

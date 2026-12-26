@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on the protected runner after both the offline check and online signing.
+# Run on the protected runner after offline signature verification.
 # Upload a draft. Compare every asset with the local inputs before publication,
 # then require the same immutable release, tag, asset IDs and signed provenance.
 set -euo pipefail
@@ -8,7 +8,7 @@ refuse() { echo "release: $*" >&2; exit 1; }
 [[ $GH_REPO = "$GITHUB_REPOSITORY" ]] || refuse "unexpected destination"
 repo="repos/$GITHUB_REPOSITORY"
 title="Ghost node $TAG"
-notes="Ghost node built from $SHA. Verify install.sh with its offline .root.sig and online .sig before running it. Windows node installation remains disabled."
+notes="Ghost node built from $SHA. Verify install.sh with its offline .root.sig and release .sig before running it. Windows node installation remains disabled."
 files=(ghost-node-{linux,darwin}-{amd64,arm64}.tar.gz
        ghost-setup-windows-{amd64,arm64}.exe
        ghost-verify-{linux,darwin}-{amd64,arm64}
