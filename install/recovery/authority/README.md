@@ -10,9 +10,10 @@ this tool.
 ## Equipment and trust
 
 Follow the [disconnected console precautions](../README.md). Use different
-offline devices for the two approval keys. The offline release signer,
-repository administrators, hosting and build machines must not control
-either device. Use a separate witness machine. Keep all three private
+offline devices for the two approval keys. One founder may operate both under the
+[founder-led policy](../../../docs/emergency-release.md#founder-led-releases).
+Isolate both from the release signing device, repository credentials,
+hosting and build machines. Use a separate witness machine. Keep all three private
 keys, the encrypted backups and their paper codes off exchange media.
 Never put secrets in a command, file name, chat or terminal log. Keep
 private equipment disconnected and shut down after each session.
@@ -30,7 +31,7 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -mod=readonly -o offline-approv
 ```
 
 A remote session or CI is refused. A program cannot verify that a computer
-is disconnected, that a backup came from independent custody, that an
+is disconnected, that an actual backup was restored, that an
 operator is authorized, or that the clock and source are trustworthy.
 Stop if any of those conditions is uncertain.
 
@@ -43,7 +44,7 @@ Stop if any of those conditions is uncertain.
    making the public file. Keep each code separate from its own backups.
    A failure requires a new directory. Never discard a working copy.
 2. Transfer only `ed25519.pub` and `slh-dsa.pub` to the witness. Check
-   the complete public files independently with the custodians. Obtain
+   the complete public files independently on their originating devices. Obtain
    the authenticated release `release-key.pub` separately. Run
    `./offline-approval join release-key.pub ed25519.pub slh-dsa.pub pin`.
    Verify both parts of the displayed pin with each originating device.
@@ -65,14 +66,14 @@ Stop if any of those conditions is uncertain.
    the original challenge in memory and checks both responses against
    the same pair. On failure start a fresh round. Repeat for the other
    backup copies. Keep the public receipt with the authenticated pin and
-   record the authenticated project-only alias of the independent observer
-   and the time of each actual recovery. No personal account is needed.
+   record each recovery time and whether it was self-verified or
+   independently observed. No personal account is needed.
    The receipt shows
    possession at a challenge. It cannot establish continuing recovery,
    independence or authorization to dispose of any key.
 
 Follow [the enrollment and migration procedure](../../../docs/emergency-release.md)
-only after recovery has been observed and the public pin authenticated.
+only after recovery has been verified and the public pin authenticated.
 An unconfigured source tree cannot produce an approvable installer.
 
 ## Review a release

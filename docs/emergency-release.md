@@ -13,15 +13,15 @@ their original policy. This procedure covers numbered Linux and macOS node
 installers and the seed updater. Windows node installation stays disabled.
 
 Use the [disconnected approval procedure](../install/recovery/authority/README.md)
-for separate key generation, witnessed recovery and review on each device.
-Under independent offline custody, keep an Ed25519 approval key and a
+for separate key generation, verified backup recovery and review on each device.
+Keep an Ed25519 approval key and a
 [SLH-DSA-SHAKE-128s](https://csrc.nist.gov/pubs/fips/205/final) approval
-key. Keep both separate from the offline Ed25519 release signer, build
-machines, hosting accounts and repository administrators. The approval
+key. Keep both on separate devices isolated from the offline Ed25519 release
+signer, build machines, hosting accounts and repository credentials. The approval
 keys must be generated independently. Never upload either private key.
 Before enrollment, recover each key on an isolated machine from its
 encrypted backup and verify a fresh, non-release challenge. Keep that
-receipt, the key fingerprints and custodians' sign-off off the build host.
+receipt, the key fingerprints and recovery log off the build host.
 
 The public pin is one ASCII line. Join the standard padded base64 of the
 Ed25519 DER SubjectPublicKeyInfo and the standard padded base64 of the
@@ -34,25 +34,37 @@ Keep publication disabled during enrollment. Restrict the release environment
 to protected main, prohibit administrator bypass and require two-factor
 sign-in for organization members. Keep existing reviewer restrictions until
 the replacement has passed an isolated rehearsal and real offline custody
-and recovery have been verified. The offline policy verifies the independent
-signatures directly. An account login cannot supply an approval.
+and recovery have been verified. After verified migration, use the protected
+environment with offline
+signatures in place of account-based release approval. An account login
+cannot supply an approval. Keep branch protection and code review intact.
+
+## Founder-led releases
+
+One pseudonymous maintainer operates the three disconnected signing
+devices at launch. The maintainer can authorize a software release alone.
+Separate keys protect against loss of a single key. They do not provide
+independent human approval. A malicious or compromised maintainer could
+distribute harmful software. Operators should verify the source, reproduce
+the build and decide whether to install it. No release signature changes
+the rules enforced by an existing node.
 
 ### Independent verification without personal accounts
 
-The backup witness observes recovery from the actual backup media, using a
-fresh challenge on a separate disconnected verifier. The witness does not
-sign releases, receive key material or need repository access. The verifier
-program checks possession. It cannot establish where a key came from or
-whether one person controls several devices.
+The same maintainer may operate the separate disconnected verifier.
+The `witness` command is a program running on that machine. It needs no
+GitHub login or second person. Restore each actual backup on a clean
+isolated recovery machine, away from the working key. Verify a fresh
+challenge on the original verifier for every exercise. Never move private
+material to the verifier. Stop on any failed or uncertain check.
 
-Use distinct project-only aliases and authenticate their public fingerprints
-in advance through a channel independent of the publisher. Keep the signed
-observation record offline. Include the source revision, tool hashes, key
-fingerprints, time, challenge digest, recovery result and the authenticated
-witness alias. Do not include real names, personal account identifiers,
-device names, private keys, paper codes or backup locations. One operator
-using multiple aliases is not independent verification. Without separate
-control, leave enrollment pending.
+Keep an offline record of the source revision, tool hashes, public key
+fingerprints, time, challenge digest and outcome. Mark it as self-verified.
+A successful response proves possession only. Never claim independent
+observation for a solo exercise. If an independent observer participates,
+authenticate their project-only alias separately and retain their signed
+record offline. Exclude personal identifiers, private keys, codes and
+backup locations in either case.
 
 For public verification, publish the source revision, independently
 reproduced file hashes, release public key, authenticated approval pin and
