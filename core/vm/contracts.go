@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -55,28 +56,25 @@ var basePrecompiledContracts = map[common.Address]PrecompiledContract{
 	SignatureVerifyAddress:              &signatureVerify{},
 }
 
-func mergeContracts(base, target map[common.Address]PrecompiledContract) {
-	for k, v := range target {
-		base[k] = v
-	}
-}
-
 // PrecompiledContractsForConfig returns a map containing valid precompiled contracts for a given point in a chain config.
 func PrecompiledContractsForConfig(config ctypes.ChainConfigurator, bn *big.Int, bt *uint64) map[common.Address]PrecompiledContract {
-	// Copying to a new map is necessary because assigning to the original map
-	// creates a memory reference. Further, setting the vals to nil in case of nonconfiguration causes
-	// a panic during tests because they run asynchronously (also a valid reason for using an explicit copy).
-	precompileds := make(map[common.Address]PrecompiledContract)
-	mergeContracts(precompileds, basePrecompiledContracts)
+	// Callers may modify the result. Keep the base table read-only.
+	precompileds := maps.Clone(basePrecompiledContracts)
+	forEachOptionalPrecompile(config, bn, bt, func(a common.Address, p PrecompiledContract) {
+		precompileds[a] = p
+	})
+	return precompileds
+}
 
+// forEachOptionalPrecompile visits the active additions to the base table.
+// Both enumeration and point lookup evaluate the current config on every call.
+func forEachOptionalPrecompile(config ctypes.ChainConfigurator, bn *big.Int, bt *uint64, add func(common.Address, PrecompiledContract)) {
 	if config.IsEnabled(config.GetEIP198Transition, bn) {
-		precompileds[common.BytesToAddress([]byte{5})] = &bigModExp{eip2565: config.IsEnabled(config.GetEIP2565Transition, bn)}
+		add(common.BytesToAddress([]byte{5}), &bigModExp{eip2565: config.IsEnabled(config.GetEIP2565Transition, bn)})
 	}
 	if config.IsEnabled(config.GetEIP152Transition, bn) {
-		precompileds[common.BytesToAddress([]byte{9})] = &blake2F{}
+		add(common.BytesToAddress([]byte{9}), &blake2F{})
 	}
-
-	return precompileds
 }
 
 // RunPrecompiledContract runs and evaluates the output of a precompiled contract.
