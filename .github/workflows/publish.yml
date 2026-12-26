@@ -1,7 +1,8 @@
 name: Publish approved node
 
 # Keep signing credentials out of tag workflows. The release environment
-# must allow only protected main and require a separate human reviewer.
+# requires a separate team or the enrolled independent protection app.
+run-name: Publish ${{ inputs.tag }} from ${{ inputs.candidate_run }} artifact ${{ inputs.artifact }}
 on:
   workflow_dispatch:
     inputs:
@@ -33,6 +34,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       actions: read
+      checks: read
       attestations: read
       contents: write
     env:
