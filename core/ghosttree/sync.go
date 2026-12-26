@@ -424,13 +424,23 @@ func (h *History) Unwind(hash common.Hash) error {
 // covers checks that the history holds the canonical anchor at number: its
 // head is canonical, at or above the anchor, and the anchor is applied.
 func (h *History) covers(anchor common.Hash, number uint64) error {
-	_, err := h.coveredSlots(anchor, number)
+	_, err := h.coveredBlock(anchor, number)
 	return err
 }
 
 // coveredSlots also returns the positions of the applied block, in the
 // order they were appended. The caller holds the history lock.
 func (h *History) coveredSlots(anchor common.Hash, number uint64) ([]slot, error) {
+	b, err := h.coveredBlock(anchor, number)
+	if err != nil {
+		return nil, err
+	}
+	return decodeSlots(b), nil
+}
+
+// coveredBlock verifies coverage before any slot decoding. The caller
+// holds the history lock.
+func (h *History) coveredBlock(anchor common.Hash, number uint64) ([]byte, error) {
 	headNumber, headHash, ok, err := h.readHead()
 	if err != nil {
 		return nil, err
@@ -451,7 +461,7 @@ func (h *History) coveredSlots(anchor common.Hash, number uint64) ([]slot, error
 	if enc == nil {
 		return nil, fmt.Errorf("%w: anchor %x not applied", ErrHistoryNotReady, anchor)
 	}
-	applied, slots, err := decodeBlock(enc)
+	applied, slots, err := blockFrame(enc)
 	if err != nil {
 		return nil, err
 	}
