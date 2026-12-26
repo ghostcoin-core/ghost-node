@@ -147,7 +147,7 @@ func (it *RawIterator) Next() bool {
 func (it *RawIterator) advance(header, body, receipts io.Reader) bool {
 	// Clear old errors.
 	it.err = nil
-	if it.e.m.start+it.e.m.count <= it.next {
+	if !it.e.m.contains(it.next) {
 		it.clear()
 		return false
 	}

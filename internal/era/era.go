@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"os"
 	"path"
@@ -99,7 +100,8 @@ type Era struct {
 	buf [8]byte          // buffer reading entry offsets
 }
 
-// From returns an Era backed by f.
+// From returns an Era backed by f. On failure the caller still owns f.
+// On success Close closes the backing file.
 func From(f ReadAtSeekCloser) (*Era, error) {
 	m, err := readMetadata(f)
 	if err != nil {
@@ -119,7 +121,15 @@ func Open(filename string) (*Era, error) {
 	if err != nil {
 		return nil, err
 	}
-	return From(f)
+	return openOwned(f)
+}
+
+func openOwned(f ReadAtSeekCloser) (*Era, error) {
+	e, err := From(f)
+	if err != nil {
+		f.Close()
+	}
+	return e, err
 }
 
 func (e *Era) Close() error {
@@ -127,9 +137,6 @@ func (e *Era) Close() error {
 }
 
 func (e *Era) GetBlockByNumber(num uint64) (*types.Block, error) {
-	if e.m.start > num || e.m.start+e.m.count <= num {
-		return nil, errors.New("out-of-bounds")
-	}
 	off, err := e.readOffset(num)
 	if err != nil {
 		return nil, err
@@ -221,6 +228,9 @@ func (e *Era) Count() uint64 {
 // readOffset reads a specific block's offset from the block index. The value n
 // is the absolute block number desired.
 func (e *Era) readOffset(n uint64) (int64, error) {
+	if !e.m.contains(n) {
+		return 0, errors.New("out-of-bounds")
+	}
 	var (
 		blockIndexRecordOffset = e.m.length - 24 - int64(e.m.count)*8 // skips start, count, and header
 		firstIndex             = blockIndexRecordOffset + 16          // first index after header / start-num
@@ -233,10 +243,12 @@ func (e *Era) readOffset(n uint64) (int64, error) {
 	if _, err := e.f.ReadAt(e.buf[:], offOffset); err != nil {
 		return 0, err
 	}
-	// Since the block offset is relative from the start of the block index record
-	// we need to add the record offset to it's offset to get the block's absolute
-	// offset.
-	return blockIndexRecordOffset + int64(binary.LittleEndian.Uint64(e.buf[:])), nil
+	// A relative offset must leave room for an entry header before the index.
+	relative := int64(binary.LittleEndian.Uint64(e.buf[:]))
+	if relative < -blockIndexRecordOffset || relative > -8 {
+		return 0, errors.New("block offset outside archive data")
+	}
+	return blockIndexRecordOffset + relative, nil
 }
 
 func newSnappyReader(e *e2store.Reader, expectedType uint16, off int64) (io.Reader, int64, error) {
@@ -271,11 +283,20 @@ type metadata struct {
 	length int64
 }
 
+// The exclusive end can be one past the largest block number.
+func (m metadata) contains(n uint64) bool {
+	return n >= m.start && n-m.start < m.count
+}
+
 // readMetadata reads the metadata stored in an Era1 file's block index.
 func readMetadata(f ReadAtSeekCloser) (m metadata, err error) {
 	// Determine length of reader.
 	if m.length, err = f.Seek(0, io.SeekEnd); err != nil {
 		return
+	}
+	// The index contains an entry header, start, offsets and count.
+	if m.length < 24 {
+		return m, io.ErrUnexpectedEOF
 	}
 	b := make([]byte, 16)
 	// Read count. It's the last 8 bytes of the file.
@@ -283,11 +304,20 @@ func readMetadata(f ReadAtSeekCloser) (m metadata, err error) {
 		return
 	}
 	m.count = binary.LittleEndian.Uint64(b)
+	if m.count == 0 || m.count > uint64(MaxEra1Size) {
+		return m, fmt.Errorf("invalid archive count %d", m.count)
+	}
+	if m.count > uint64((m.length-24)/8) {
+		return m, io.ErrUnexpectedEOF
+	}
 	// Read start. It's at the offset -sizeof(m.count) -
 	// count*sizeof(indexEntry) - sizeof(m.start)
 	if _, err = f.ReadAt(b[8:], m.length-16-int64(m.count*8)); err != nil {
 		return
 	}
 	m.start = binary.LittleEndian.Uint64(b[8:])
+	if m.count-1 > math.MaxUint64-m.start {
+		return m, errors.New("archive block range exceeds uint64")
+	}
 	return
 }
