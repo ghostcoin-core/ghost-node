@@ -18,7 +18,10 @@ untrusted exchange volume. Go may retain copies of keys and codes in memory.
 Power off after use. Remote and CI environment checks are only guardrails.
 They cannot establish who controls a device or whether it is disconnected.
 
-Both operators independently authenticate their copy of the source commit,
+Under the [founder-led policy](../../docs/emergency-release.md#founder-led-releases)
+one maintainer may operate both machines. The witness machine verifies
+responses without receiving private material. On each machine authenticate
+the source commit,
 the Go toolchain, the age tool and the trusted release public key before use.
 On a clean build host, from this directory, use the module's pinned versions.
 Compare reproducible builds of the same target on separately controlled
@@ -43,7 +46,7 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -mod=readonly -o release-recove
    It must contain exactly the one hybrid age recipient created in step 1.
    Any substitution, including extra recipients, would change who can read
    the backup. Stop if the recipient or its provenance is uncertain.
-3. Under separate authority on the signer host, use age 1.4 to encrypt the
+3. On the separate signer host, use age 1.4 to encrypt the
    existing signer directly to that recipient in a fresh private directory.
    Use `age --encrypt --recipients-file recipient.txt --output signer.age "$SIGNER_FILE"`.
    Keep the input in place. Never transfer the unencrypted signer. Transfer
@@ -66,10 +69,9 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -mod=readonly -o release-recove
    repeat with a fresh challenge. Never overwrite an earlier exchange.
 
 Record the time, tool and source fingerprints, public key fingerprint,
-challenge digest, authenticated project-only witness alias and outcome
-offline. Follow the [independent verification procedure](../../docs/emergency-release.md#independent-verification-without-personal-accounts).
-The witness must
-observe that the actual backup was restored. A signature alone only proves
-possession. Confirm retention, availability and independent custody before
+challenge digest, outcome and verification mode offline. Follow the
+[verification procedure](../../docs/emergency-release.md#independent-verification-without-personal-accounts).
+Confirm that the actual backup was restored. A signature alone proves
+possession. Confirm retention, availability and separate backup storage before
 making any decision about rotation or disposal. A passing check neither
 authorizes deleting a copy nor rules out previous exposure.
