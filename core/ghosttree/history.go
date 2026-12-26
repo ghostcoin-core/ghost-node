@@ -400,7 +400,11 @@ func (h *History) applyBlock(batch ethdb.KeyValueWriter, blockHash common.Hash, 
 		if r.Kind.valid() && (uint64(r.Position)+1)%PageLeaves == 0 {
 			first := r.Position + 1 - PageLeaves
 			leaves := make([]common.Hash, PageLeaves)
-			for j := range leaves {
+			read, err := h.readPagePrefix(r.Kind, r.TreeIndex, first, pending, leaves)
+			if err != nil {
+				return err
+			}
+			for j := read; j < len(leaves); j++ {
 				rec, err := lookup(slot{r.Kind, r.TreeIndex, first + uint32(j)})
 				if err != nil {
 					return err
@@ -417,6 +421,40 @@ func (h *History) applyBlock(batch ethdb.KeyValueWriter, blockHash common.Hash, 
 		}
 	}
 	return rawdb.WriteGhostTreeBlock(batch, blockHash, encodeBlock(number, slots))
+}
+
+// readPagePrefix fills the persisted part of a completing page under the
+// history lock. Stop at the first pending slot, even if later slots are on
+// disk. Resume ordinary lookups at that slot or at an earlier gap, after
+// releasing the iterator.
+func (h *History) readPagePrefix(kind Kind, index uint64, first uint32, pending map[slot]*stored, leaves []common.Hash) (int, error) {
+	n := 0
+	for n < len(leaves) {
+		if _, ok := pending[slot{kind, index, first + uint32(n)}]; ok {
+			break
+		}
+		n++
+	}
+	if n < minLeafScan {
+		return 0, nil
+	}
+	reader, err := rawdb.OpenGhostTreeLeafRange(h.db, uint8(kind), index, first)
+	if err != nil || reader == nil {
+		return 0, err
+	}
+	defer reader.Release()
+	for j := range n {
+		enc, err := reader.Next(first + uint32(j))
+		if err != nil || enc == nil {
+			return j, err
+		}
+		rec, err := storedValue(enc)
+		if err != nil {
+			return j, err
+		}
+		leaves[j] = rec.leaf
+	}
+	return n, nil
 }
 
 // nextFree returns the first stored-to-be slot of a kind: the first position
