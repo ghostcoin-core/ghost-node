@@ -112,10 +112,30 @@ type setSpec struct {
 	sentinelX  uint64 // the extra word of the sentinel leaf
 
 	zeros, sentinel []common.Hash // Z_0 to Z_40, and the genesis path of position 0
+
+	// Storage addresses depend only on the slot tag and coordinates.
+	// Positions 0 and 1 cover both branches above a populated prefix.
+	// Early crit-bit nodes often appear near the root of the index.
+	// Leave all state reads and writes on the ordinary path.
+	countSlot, rootSlot common.Hash
+	firstNodes          [MarkerSetDepth + 1][2]common.Hash
+	firstBranches       [16][3]common.Hash
 }
 
-// newSetSpec fills in the default nodes of a spec.
+// newSetSpec fills in the default nodes and fixed storage addresses.
 func newSetSpec(sp setSpec) *setSpec {
+	sp.countSlot = K(sp.slotTag, []byte{keyCount})
+	sp.rootSlot = K(sp.slotTag, []byte{keyIndexRoot})
+	for level := range sp.firstNodes {
+		for i := range sp.firstNodes[level] {
+			sp.firstNodes[level][i] = sp.nodeSlot(level, uint64(i))
+		}
+	}
+	for id := range sp.firstBranches {
+		for field := range sp.firstBranches[id] {
+			sp.firstBranches[id][field] = sp.branchSlot(uint64(id), byte(field))
+		}
+	}
 	sp.zeros = make([]common.Hash, MarkerSetDepth+1)
 	sp.sentinel = make([]common.Hash, MarkerSetDepth+1)
 	sp.zeros[0], sp.sentinel[0] = EmptyLeaf, sp.hashLeaf(setLeaf{extra: sp.sentinelX})
@@ -238,27 +258,37 @@ type iset struct {
 }
 
 func newISet(sp *setSpec, st StateDB) *iset {
-	return &iset{sp: sp, st: st, writes: make(map[common.Hash]common.Hash)}
+	return &iset{sp: sp, st: st}
 }
 
-func (s *iset) key(kind byte, parts ...[]byte) common.Hash {
-	return K(s.sp.slotTag, append([][]byte{{kind}}, parts...)...)
-}
-
-func (s *iset) countKey() common.Hash { return s.key(keyCount) }
+func (s *iset) countKey() common.Hash { return s.sp.countSlot }
 
 func (s *iset) leafKey(pos uint64, field byte) common.Hash {
-	return s.key(keyLeaf, index5(pos), []byte{field})
+	return K(s.sp.slotTag, []byte{keyLeaf}, index5(pos), []byte{field})
+}
+
+func (sp *setSpec) nodeSlot(level int, i uint64) common.Hash {
+	return K(sp.slotTag, []byte{keyNode}, []byte{byte(level)}, index5(i))
 }
 
 func (s *iset) nodeKey(level int, i uint64) common.Hash {
-	return s.key(keyNode, []byte{byte(level)}, index5(i))
+	if i < uint64(len(s.sp.firstNodes[0])) && uint(level) <= MarkerSetDepth {
+		return s.sp.firstNodes[level][i]
+	}
+	return s.sp.nodeSlot(level, i)
 }
 
-func (s *iset) indexRootKey() common.Hash { return s.key(keyIndexRoot) }
+func (s *iset) indexRootKey() common.Hash { return s.sp.rootSlot }
 
 func (s *iset) indexNodeKey(id uint64, field byte) common.Hash {
-	return s.key(keyIndexNode, index5(id), []byte{field})
+	if id < uint64(len(s.sp.firstBranches)) && field < byte(len(s.sp.firstBranches[0])) {
+		return s.sp.firstBranches[id][field]
+	}
+	return s.sp.branchSlot(id, field)
+}
+
+func (sp *setSpec) branchSlot(id uint64, field byte) common.Hash {
+	return K(sp.slotTag, []byte{keyIndexNode}, index5(id), []byte{field})
 }
 
 func (s *iset) get(key common.Hash) common.Hash {
@@ -269,6 +299,13 @@ func (s *iset) get(key common.Hash) common.Hash {
 }
 
 func (s *iset) set(key, value common.Hash) {
+	if s.writes == nil {
+		// Two node paths and their root, at most four new leaf fields,
+		// two link fields, the count and four ordered-index writes.
+		const slots = 2*MarkerSetDepth + 1 + 4 + 2 + 1 + 4
+		s.writes = make(map[common.Hash]common.Hash, slots)
+		s.order = make([]common.Hash, 0, slots)
+	}
 	if _, ok := s.writes[key]; !ok {
 		s.order = append(s.order, key)
 	}
@@ -453,7 +490,8 @@ func (s *iset) lowLeaf(key common.Hash, limit, at uint64) (low uint64, apply fun
 	}
 	// The path the bits of key take, to the leaf that shares most of its
 	// prefix.
-	var path []critStep
+	var short [16]critStep // longer paths grow normally
+	path := short[:0]
 	for ref&1 == 1 {
 		id := ref >> 1
 		if id == 0 || id >= limit || len(path) == 256 {
@@ -558,7 +596,8 @@ func (s *iset) below(key common.Hash) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	var path []critStep
+	var short [16]critStep // longer paths grow normally
+	path := short[:0]
 	for ref&1 == 1 {
 		id := ref >> 1
 		if id == 0 || id >= limit || len(path) == 256 {
