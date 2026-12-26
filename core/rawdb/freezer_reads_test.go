@@ -128,6 +128,18 @@ func TestFreezerReadPrefixes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Appending to a record (even an empty one) must leave its neighbor intact.
+			for _, start := range []uint64{0, 1} {
+				pair, err := f.RetrieveItems(start, 2, 0)
+				if err != nil || len(pair) != 2 {
+					t.Fatalf("pair %d: got %d rows, err %v", start, len(pair), err)
+				}
+				next := rows[start+1]
+				extended := append(pair[0], ^next[0])
+				if extended[len(pair[0])] != ^next[0] || !bytes.Equal(pair[1], next) {
+					t.Errorf("extending row %d changed an adjacent row", start)
+				}
+			}
 			again, err := f.Retrieve(1)
 			if err != nil {
 				t.Fatal(err)

@@ -743,8 +743,10 @@ func (t *freezerTable) RetrieveItems(start, count, maxBytes uint64) ([][]byte, e
 	)
 	// Now slice up the data and decompress.
 	for i, diskSize := range sizes {
-		item := diskData[offset : offset+diskSize]
-		offset += diskSize
+		// Keep appends to a raw result from overwriting the following record.
+		end := offset + diskSize
+		item := diskData[offset:end:end]
+		offset = end
 		decompressedSize := diskSize
 		if !t.noCompression {
 			decompressedSize, _ = snappy.DecodedLen(item)
