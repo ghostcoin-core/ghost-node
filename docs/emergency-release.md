@@ -279,3 +279,5 @@ before reporting success. The publisher rechecks the app's decision before
 signing and publication. A repeated delivery can resume a matching decision.
 Never approve ambiguous, missing or conflicting records. The controller
 does not publish or hold the online release key.
+
+For a dedicated Linux host, see the [systemd controller](../install/controller/README.md).

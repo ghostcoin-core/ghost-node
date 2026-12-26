@@ -21,7 +21,10 @@ export SHA
 if [[ $GITHUB_RUN_ID == waiting ]]; then
   # Poll only the approved revision. Never choose between competing requests.
   GITHUB_RUN_ID=$(gh api "$repo/actions/workflows/publish.yml/runs?branch=main&event=workflow_dispatch&status=waiting&head_sha=$SHA" |
-    jq -er 'select(.total_count==1 and (.workflow_runs|length)==1) | .workflow_runs[0].id')
+    jq -er 'if .total_count==0 and .workflow_runs==[] then "idle"
+            elif .total_count==1 and (.workflow_runs|length)==1 then .workflow_runs[0].id
+            else error("ambiguous publication queue") end')
+  if [[ $GITHUB_RUN_ID == idle ]]; then exit 0; fi
   [[ $GITHUB_RUN_ID =~ ^[1-9][0-9]*$ ]]
 fi
 request=$(gh api "$repo/actions/runs/$GITHUB_RUN_ID")
