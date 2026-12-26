@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"runtime"
 	"strings"
@@ -1272,44 +1273,57 @@ const (
 )
 
 // InsertReceiptChain attempts to complete an already existing header chain with
-// transaction and receipt data.
+// transaction and receipt data. Block-specific errors identify a position in
+// the original blockChain, including when the batch crosses the ancient limit.
+// Errors for the entire batch return index zero.
 func (bc *BlockChain) InsertReceiptChain(blockChain types.Blocks, receiptChain []types.Receipts, ancientLimit uint64) (int, error) {
 	// We don't require the chainMu here since we want to maximize the
 	// concurrency of header insertion and receipt insertion.
 	bc.wg.Add(1)
 	defer bc.wg.Done()
 
-	var (
-		ancientBlocks, liveBlocks     types.Blocks
-		ancientReceipts, liveReceipts []types.Receipts
-	)
-	// Do a sanity check that the provided chain is actually ordered and linked
+	if len(blockChain) == 0 {
+		return 0, nil
+	}
+	if len(receiptChain) < len(blockChain) {
+		return len(receiptChain), fmt.Errorf("missing receipts for block at index %d", len(receiptChain))
+	}
+	// The validated heights increase strictly, so the ancient portion is a
+	// single prefix. Split both inputs at the same position without copying.
+	split := 0
 	for i, block := range blockChain {
+		if block == nil {
+			return i, fmt.Errorf("missing block at index %d", i)
+		}
 		if i != 0 {
 			prev := blockChain[i-1]
-			if block.NumberU64() != prev.NumberU64()+1 || block.ParentHash() != prev.Hash() {
+			if prev.NumberU64() == math.MaxUint64 || block.NumberU64() != prev.NumberU64()+1 || block.ParentHash() != prev.Hash() {
 				log.Error("Non contiguous receipt insert",
 					"number", block.Number(), "hash", block.Hash(), "parent", block.ParentHash(),
 					"prevnumber", prev.Number(), "prevhash", prev.Hash())
-				return 0, fmt.Errorf("non contiguous insert: item %d is #%d [%x..], item %d is #%d [%x..] (parent [%x..])",
+				return i, fmt.Errorf("non contiguous insert: item %d is #%d [%x..], item %d is #%d [%x..] (parent [%x..])",
 					i-1, prev.NumberU64(), prev.Hash().Bytes()[:4],
 					i, block.NumberU64(), block.Hash().Bytes()[:4], block.ParentHash().Bytes()[:4])
 			}
 		}
 		if block.NumberU64() <= ancientLimit {
-			ancientBlocks, ancientReceipts = append(ancientBlocks, block), append(ancientReceipts, receiptChain[i])
-		} else {
-			liveBlocks, liveReceipts = append(liveBlocks, block), append(liveReceipts, receiptChain[i])
+			split = i + 1
 		}
 
 		// Here we also validate that blob transactions in the block do not contain a sidecar.
 		// While the sidecar does not affect the block hash / tx hash, sending blobs within a block is not allowed.
 		for txIndex, tx := range block.Transactions() {
+			if tx == nil {
+				return i, fmt.Errorf("missing transaction at block index %d, transaction index %d", i, txIndex)
+			}
 			if tx.Type() == types.BlobTxType && tx.BlobTxSidecar() != nil {
-				return 0, fmt.Errorf("block #%d contains unexpected blob sidecar in tx at index %d", block.NumberU64(), txIndex)
+				return i, fmt.Errorf("block #%d contains unexpected blob sidecar in tx at index %d", block.NumberU64(), txIndex)
 			}
 		}
 	}
+
+	ancientBlocks, liveBlocks := blockChain[:split:split], blockChain[split:]
+	ancientReceipts, liveReceipts := receiptChain[:split:split], receiptChain[split:len(blockChain):len(blockChain)]
 
 	var (
 		stats = struct{ processed, ignored int32 }{}
@@ -1366,11 +1380,14 @@ func (bc *BlockChain) InsertReceiptChain(blockChain types.Blocks, receiptChain [
 		// they correspond to the what the headerchain 'expects'.
 		// We only check the last block/header, since it's a contiguous chain.
 		if !bc.HasHeader(last.Hash(), last.NumberU64()) {
-			return 0, fmt.Errorf("containing header #%d [%x..] unknown", last.Number(), last.Hash().Bytes()[:4])
+			return len(blockChain) - 1, fmt.Errorf("containing header #%d [%x..] unknown", last.Number(), last.Hash().Bytes()[:4])
 		}
 
 		// Write all chain data to ancients.
 		td := bc.GetTd(first.Hash(), first.NumberU64())
+		if td == nil {
+			return 0, fmt.Errorf("missing total difficulty for first ancient block #%d", first.NumberU64())
+		}
 		writeSize, err := rawdb.WriteAncientBlocks(bc.db, blockChain, receiptChain, td)
 		if err != nil {
 			log.Error("Error importing chain data to ancients", "err", err)
@@ -1432,7 +1449,7 @@ func (bc *BlockChain) InsertReceiptChain(blockChain types.Blocks, receiptChain [
 			}
 			// Short circuit if the owner header is unknown
 			if !bc.HasHeader(block.Hash(), block.NumberU64()) {
-				return i, fmt.Errorf("containing header #%d [%x..] unknown", block.Number(), block.Hash().Bytes()[:4])
+				return split + i, fmt.Errorf("containing header #%d [%x..] unknown", block.Number(), block.Hash().Bytes()[:4])
 			}
 			if !skipPresenceCheck {
 				// Ignore if the entire data is already known
