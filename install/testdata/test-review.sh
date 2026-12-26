@@ -5,7 +5,7 @@ here=$PWD
 cd "$1"
 mkdir bin
 cp "$here"/{check-publication,check-approval,review-release}.sh install/
-sed 's/^review_app=team$/review_app=123/' "$here/review-policy.sh" >install/review-policy.sh
+sed 's/^review_app=offline$/review_app=123/' "$here/review-policy.sh" >install/review-policy.sh
 cp "$here/testdata/review.sh" bin/gh
 # shellcheck disable=SC2016
 printf '%s\n' '#!/bin/bash' 'case "$1" in rev-parse) echo "$SHA";; status) exit 0;; *) exit 1;; esac' >bin/git

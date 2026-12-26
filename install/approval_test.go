@@ -28,6 +28,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/ethereum/go-ethereum/install/internal/handoff"
 )
 
 // Exercise both the installed updater's handoff and the new installer's
@@ -367,6 +369,91 @@ func TestOfflinePublication(t *testing.T) {
 	signed[len(signed)-1] ^= 1
 	write(installer+".root.sig", signed)
 	run(true)
+	t.Run("disconnected release", func(t *testing.T) {
+		r := handoff.Release{Tag: testTag, Commit: revision, Run: "12", Artifact: "14"}
+		now := time.Now()
+		bundle, err := r.Process(dist, install, "", signer.sign, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Process(dist, install, "", authority.sign, now); err == nil {
+			t.Fatal("accepted authority as release signer")
+		}
+		if _, err := r.Process(dist, install, bundle, nil, now.Add(31*24*time.Hour)); err == nil {
+			t.Fatal("accepted expired approval")
+		}
+		stage := filepath.Join(root, "dist")
+		if err := os.Mkdir(stage, 0700); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(dist)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if entry.Name() == "install.sh.root.sig" {
+				continue
+			}
+			write(filepath.Join(stage, entry.Name()), []byte(readFile(t, filepath.Join(dist, entry.Name()))))
+		}
+		// Use the same verifier and GitHub provenance checks as the protected job.
+		for _, name := range []string{"check-publication.sh", "review-policy.sh"} {
+			write(filepath.Join(install, name), []byte(readFile(t, name)))
+		}
+		bin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(readFile(t, "testdata/review.sh")), 0700); err != nil {
+			t.Fatal(err)
+		}
+		check := func(want bool, program string, args ...string) {
+			t.Helper()
+			cmd := exec.Command(program, args...)
+			cmd.Dir = root
+			cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "GITHUB_REPOSITORY=ghostcoin-core/ghost-node", "GITHUB_RUN_ID=15", "GITHUB_ACTOR_ID=13", "GITHUB_REF_PROTECTED=true", "GITHUB_REF=refs/heads/main", "GITHUB_RUN_ATTEMPT=1", "DIGEST=fixture", "RUNNER_TEMP=" + root, "TAG=" + r.Tag, "SHA=" + r.Commit, "CANDIDATE=" + r.Run, "ARTIFACT=" + r.Artifact, "RELEASE_BUNDLE=" + bundle}
+			if out, err := cmd.CombinedOutput(); (err == nil) != want {
+				t.Fatalf("handoff: %v %s", err, out)
+			}
+		}
+		check(true, checker, "stage", "dist")
+		check(false, checker, "stage", "dist")
+		check(true, "bash", "install/check-publication.sh")
+		if err := r.VerifyStaged(stage, install, bundle, now); err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range []string{"Run", "Artifact", "Tag", "Commit", "Bundle"} {
+			other := r
+			data := bundle
+			switch field {
+			case "Run":
+				other.Run = "13"
+			case "Artifact":
+				other.Artifact = "16"
+			case "Tag":
+				other.Tag = "v1.20.4"
+			case "Commit":
+				other.Commit = strings.Repeat("f", 40)
+			case "Bundle":
+				data = bundle[:len(bundle)-4]
+			}
+			if err := other.VerifyStaged(stage, install, data, now); err == nil {
+				t.Fatalf("accepted changed %s", field)
+			}
+		}
+		write(filepath.Join(stage, "install.sh.sig"), []byte("changed"))
+		check(false, "bash", "install/check-publication.sh")
+		if err := r.VerifyStaged(stage, install, bundle, now); err == nil {
+			t.Fatal("accepted changed installer signature")
+		}
+		for _, entry := range entries {
+			path := filepath.Join(dist, entry.Name())
+			original := []byte(readFile(t, path))
+			write(path, []byte("changed"))
+			_, err := r.Process(dist, install, "", signer.sign, now)
+			write(path, original)
+			if err == nil {
+				t.Fatalf("signed changed %s", entry.Name())
+			}
+		}
+	})
 	t.Run("automated review", func(t *testing.T) {
 		cmd := exec.Command("bash", "testdata/test-review.sh", root, dist)
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SHA=" + revision, "TAG=" + testTag}
@@ -445,6 +532,13 @@ esac
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(fake), 0700); err != nil {
 		t.Fatal(err)
 	}
+	// Retain coverage of the optional team policy in isolation.
+	for _, name := range []string{"check-publication.sh", "review-policy.sh"} {
+		data := strings.Replace(readFile(t, name), "review_app=offline", "review_app=team", 1)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const revision = "0123456789abcdef0123456789abcdef01234567"
 	run := fmt.Sprintf(`{"id":12,"actor":{"id":10,"type":"User"},"triggering_actor":{"id":11,"type":"User"},"event":"push","path":".github/workflows/release.yml","head_branch":"v1.1.0","head_sha":"%s","conclusion":"success","repository":{"full_name":"example/node"},"run_attempt":1}`, revision)
 	blob := fmt.Sprintf(`{"id":14,"expired":false,"name":"release-candidate-1","workflow_run":{"id":12,"head_sha":"%s"}}`, revision)
@@ -477,7 +571,7 @@ esac
 		{"older", "PREVIOUS", "v1.0.0\nv1.1.1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command("bash", "check-publication.sh")
+			cmd := exec.Command("bash", filepath.Join(dir, "check-publication.sh"))
 			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "GITHUB_REPOSITORY=example/node", "GITHUB_RUN_ID=15", "GITHUB_ACTOR_ID=13",
 				"ORDER=" + t.TempDir() + "/check", "PROTECTED=true", "GITHUB_REF=refs/heads/main", "GITHUB_REF_PROTECTED=true", "GITHUB_RUN_ATTEMPT=1",
 				"TAG=v1.1.0", "CANDIDATE=12", "ARTIFACT=14", "SHA=" + revision, "TAG_SHA=" + revision, "HEAD_SHA=" + revision,

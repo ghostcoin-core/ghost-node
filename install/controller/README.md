@@ -1,7 +1,7 @@
 # Independent node review service
 
-Install only on a separately administered Linux controller after following
-[app enrollment](../../docs/emergency-release.md#automated-deployment-approval).
+This optional controller is disabled for [offline releases](../../docs/emergency-release.md).
+It requires separate app enrollment and an independent Linux host.
 The service checks pending publications and cannot publish or sign releases.
 Leave the publishing workflow disabled during enrollment. Verify the custom
 deployment rule with disposable release material before activating it.

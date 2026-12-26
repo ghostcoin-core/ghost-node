@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Shared by the independently operated controller and the protected publisher.
-# Enroll the numeric ID of a dedicated GitHub App in this source before use.
-# Keep the existing team requirement until the custom protection rule is active.
-review_app=team
+# Team and app review are optional additional controls selected only in source.
+# Offline signatures are mandatory for publication. No external reviewer account is needed.
+review_app=offline
 
 review_context() {
   [[ "$review_app" =~ ^[1-9][0-9]*$ &&
