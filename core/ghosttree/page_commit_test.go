@@ -83,7 +83,7 @@ func TestHistoryPageCommit(t *testing.T) {
 					store.lock.Lock()
 					defer store.lock.Unlock()
 					var w pagePuts
-					if err := store.applyBlock(&w, hash, 2, tail); err != nil {
+					if err := store.applyBlock(&w, hash, 2, tail, new(markerHints)); err != nil {
 						t.Fatal(err)
 					}
 					return w
