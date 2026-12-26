@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/ghosttree"
@@ -379,6 +380,9 @@ var (
 	topicDataReveal   = ghosttree.K(TagDataRevealReceipt)
 )
 
+// A single returned salt retains at most 256 bytes of salt storage.
+const historySaltChunk = 16
+
 // HistoryRecords returns the tree history records of a block from its
 // receipts, in the order the block wrote them: the leaf, tree index,
 // position and note of every commit (whose 156-byte note, for the 244-byte
@@ -396,6 +400,7 @@ func HistoryRecords(receipts types.Receipts) ([]ghosttree.Record, error) {
 		coinAccount = ghosttree.TreeAccount(ghosttree.Coin)
 		dataAccount = ghosttree.TreeAccount(ghosttree.Data)
 		out         []ghosttree.Record
+		salts       [][SaltSize]byte
 	)
 	const (
 		commitLog     = 8 + 32 + 32 + NoteSize
@@ -414,7 +419,13 @@ func HistoryRecords(receipts types.Receipts) ([]ghosttree.Record, error) {
 	// salted is the leaf of a salted commit log, whose salt follows the note.
 	salted := func(kind ghosttree.Kind, data []byte, note []byte) ghosttree.Record {
 		r := leaf(kind, data, note)
-		r.Salt = new([SaltSize]byte)
+		// Each salt owns a distinct array. Size a group by the room for
+		// records, using just one slot for an initial isolated commit.
+		if len(salts) == 0 {
+			salts = make([][SaltSize]byte, max(1, min(historySaltChunk, cap(out)-len(out))))
+		}
+		r.Salt = &salts[0]
+		salts = salts[1:]
 		copy(r.Salt[:], data[len(data)-SaltSize:])
 		return r
 	}
@@ -422,6 +433,13 @@ func HistoryRecords(receipts types.Receipts) ([]ghosttree.Record, error) {
 		for j, l := range receipt.Logs {
 			if l.Address != coinAccount && l.Address != dataAccount {
 				continue
+			}
+			// Count ahead only on growth, after a successful tree log.
+			// A block with a single tree log needs no extra pass.
+			if len(out) != 0 && len(out) == cap(out) {
+				if more := historyRecordRun(receipts[i:], j, coinAccount, dataAccount); more > 1 {
+					out = slices.Grow(out, more)
+				}
 			}
 			var topic common.Hash
 			if len(l.Topics) > 0 {
@@ -462,4 +480,39 @@ func HistoryRecords(receipts types.Receipts) ([]ghosttree.Record, error) {
 		}
 	}
 	return out, nil
+}
+
+// historyRecordRun estimates space from receipts[0].Logs[first] onward.
+// Stop at an empty receipt or once unrelated logs outnumber records,
+// so sparse blocks need little extra scanning. A valid two-topic coin
+// log writes a remainder and a spent marker. Validation stays in order
+// in HistoryRecords.
+func historyRecordRun(receipts types.Receipts, first int, coin, data common.Address) int {
+	n, skipped := 0, 0
+	for _, receipt := range receipts {
+		if receipt == nil || len(receipt.Logs) == 0 {
+			return n
+		}
+		for _, log := range receipt.Logs[first:] {
+			if log == nil {
+				return n
+			}
+			switch log.Address {
+			case coin:
+				n++
+				if len(log.Topics) == 2 {
+					n++
+				}
+			case data:
+				n++
+			default:
+				skipped++
+				if skipped > n {
+					return n
+				}
+			}
+		}
+		first = 0
+	}
+	return n
 }
