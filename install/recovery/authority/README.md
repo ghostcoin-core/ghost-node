@@ -65,7 +65,9 @@ Stop if any of those conditions is uncertain.
    the original challenge in memory and checks both responses against
    the same pair. On failure start a fresh round. Repeat for the other
    backup copies. Keep the public receipt with the authenticated pin and
-   record who observed each actual recovery and when. The receipt shows
+   record the authenticated project-only alias of the independent observer
+   and the time of each actual recovery. No personal account is needed.
+   The receipt shows
    possession at a challenge. It cannot establish continuing recovery,
    independence or authorization to dispose of any key.
 

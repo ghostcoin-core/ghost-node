@@ -16,7 +16,7 @@ Use the [disconnected approval procedure](../install/recovery/authority/README.m
 for separate key generation, witnessed recovery and review on each device.
 Under independent offline custody, keep an Ed25519 approval key and a
 [SLH-DSA-SHAKE-128s](https://csrc.nist.gov/pubs/fips/205/final) approval
-key. Keep both separate from the separate offline Ed25519 release signer, build
+key. Keep both separate from the offline Ed25519 release signer, build
 machines, hosting accounts and repository administrators. The approval
 keys must be generated independently. Never upload either private key.
 Before enrollment, recover each key on an isolated machine from its
@@ -36,6 +36,29 @@ sign-in for organization members. Keep existing reviewer restrictions until
 the replacement has passed an isolated rehearsal and real offline custody
 and recovery have been verified. The offline policy verifies the independent
 signatures directly. An account login cannot supply an approval.
+
+### Independent verification without personal accounts
+
+The backup witness observes recovery from the actual backup media, using a
+fresh challenge on a separate disconnected verifier. The witness does not
+sign releases, receive key material or need repository access. The verifier
+program checks possession. It cannot establish where a key came from or
+whether one person controls several devices.
+
+Use distinct project-only aliases and authenticate their public fingerprints
+in advance through a channel independent of the publisher. Keep the signed
+observation record offline. Include the source revision, tool hashes, key
+fingerprints, time, challenge digest, recovery result and the authenticated
+witness alias. Do not include real names, personal account identifiers,
+device names, private keys, paper codes or backup locations. One operator
+using multiple aliases is not independent verification. Without separate
+control, leave enrollment pending.
+
+For public verification, publish the source revision, independently
+reproduced file hashes, release public key, authenticated approval pin and
+detached signatures. Operators should compare their own builds and validate
+the signatures against their prior pins. A signature establishes use of a
+particular key. It cannot prove independent custody or consensus correctness.
 
 ### First installation and migration
 
