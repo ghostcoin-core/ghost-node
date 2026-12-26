@@ -155,14 +155,13 @@ func ValidateTransaction(tx *types.Transaction, head *types.Header, signer types
 	return nil
 }
 
-// ValidateCommit runs, on a transaction sent to the coin or the data commit
-// entry address, the checks of its data and value that need no state, the
-// ones every execution of it runs first: the data is 430 bytes of version 3
-// (ghostpriv.ErrCommitData), F is not zero (ghostpriv.ErrCommitZeroF), and the
-// value is between 1 and V_MAX for a commit (ghostpriv.ErrCommitAmount) or
-// the data reserve for a data commit (ghostpriv.ErrDataCommitValue). A
-// transaction that fails one of them is never mined, so the pool refuses it
-// with ErrInvalidCommit wrapping the same error. Any other transaction passes.
+// ValidateCommit applies the stateless commit checks in execution order.
+// Version 3 requires 446 data bytes (ghostpriv.ErrCommitData), a nonzero
+// fingerprint F (ghostpriv.ErrCommitZeroF) and a nonzero lookup tag
+// (ghostpriv.ErrCommitLookupTag). A coin commit must carry 1 through V_MAX
+// (ghostpriv.ErrCommitAmount) and a data commit must carry the exact reserve
+// (ghostpriv.ErrDataCommitValue). The pool wraps the first failure with
+// ErrInvalidCommit. Transactions to other destinations pass this check.
 func ValidateCommit(tx *types.Transaction) error {
 	to := tx.To()
 	if to == nil || !ghost.IsCommitEntry(*to) {
