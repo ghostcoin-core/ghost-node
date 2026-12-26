@@ -173,3 +173,33 @@ func TestAppliedProofOwnership(t *testing.T) {
 		})
 	}
 }
+
+func TestPolicyRevealProofOwnership(t *testing.T) {
+	useStub(t)
+	s := newPolicyScenario(t, 5)
+	for _, tc := range []struct {
+		name   string
+		tenths int64
+	}{{"zero", 0}, {"funded", 3}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := s.reveal(t, "ownership "+tc.name, u256(ghostAmount(tc.tenths, 10)))
+			wire := policyEnvelope(t, r)
+			checkProofOwnership(t, wire, s.st, ghostpriv.ErrPolicyRevealProof, func(v ghostpriv.Verifier) ([]byte, error) {
+				checked, _, err := ghostpriv.CheckPolicyReveal(s.st, s.env, v, wire)
+				if err != nil {
+					return nil, err
+				}
+				return checked.Proof, nil
+			}, func(dst *state.StateDB, v ghostpriv.Verifier) error {
+				if err := ghostpriv.ApplyPolicyReveal(dst, s.env, v, wire); err != nil {
+					return err
+				}
+				slot, open := ghostpriv.ReadEscrowSlot(dst, r.Marker)
+				if open == r.Out.IsZero() || open && (!slot.Open || !slot.Remaining.Eq(r.Out) || slot.Policy != r.Policy) {
+					t.Fatal("incorrect escrow balance after reveal")
+				}
+				return nil
+			})
+		})
+	}
+}

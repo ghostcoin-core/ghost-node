@@ -269,6 +269,10 @@ func treeRoom(st StateDB, height uint64, leaf common.Hash) error {
 // policy reveal refused by any other check costs no proof verification. It
 // changes nothing.
 func CheckPolicyReveal(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte) (*PolicyReveal, Fee, error) {
+	return checkPolicyReveal(st, env, verifier, envelope, keepDecodedProof)
+}
+
+func checkPolicyReveal(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte, transfer bool) (*PolicyReveal, Fee, error) {
 	// Checks 1 and 2: the shape and the encoding.
 	r, err := DecodePolicyReveal(envelope)
 	if err != nil {
@@ -325,7 +329,7 @@ func CheckPolicyReveal(st StateDB, env *BlockEnv, verifier Verifier, envelope []
 	if verifier == nil {
 		verifier = DefaultVerifier()
 	}
-	if err := verifier.VerifyReveal(in, common.CopyBytes(r.Proof)); err != nil {
+	if err := verifier.VerifyReveal(in, verifierProof(&r.Proof, transfer)); err != nil {
 		return nil, Fee{}, fmt.Errorf("%w: %w", ErrPolicyRevealProof, err)
 	}
 	return r, fee, nil
@@ -341,7 +345,7 @@ func CheckPolicyReveal(st StateDB, env *BlockEnv, verifier Verifier, envelope []
 // total_escrow. No balance is credited but the tip and no code runs. The gas
 // is the caller's. On an error nothing is changed.
 func ApplyPolicyReveal(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte) error {
-	r, fee, err := CheckPolicyReveal(st, env, verifier, envelope)
+	r, fee, err := checkPolicyReveal(st, env, verifier, envelope, transferDecodedProof)
 	if err != nil {
 		return err
 	}
