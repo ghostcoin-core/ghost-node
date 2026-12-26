@@ -58,8 +58,12 @@ func (evm *EVM) ActivePrecompiles() []common.Address {
 }
 
 func (evm *EVM) precompile(addr common.Address) (PrecompiledContract, bool) {
-	var precompiles = PrecompiledContractsForConfig(evm.ChainConfig(), evm.Context.BlockNumber, &evm.Context.Time)
-	p, ok := precompiles[addr]
+	p, ok := basePrecompiledContracts[addr]
+	forEachOptionalPrecompile(evm.ChainConfig(), evm.Context.BlockNumber, &evm.Context.Time, func(a common.Address, c PrecompiledContract) {
+		if a == addr {
+			p, ok = c, true
+		}
+	})
 	return p, ok
 }
 
