@@ -368,8 +368,9 @@ func ApplyDataCommit(st StateDB, height uint64, from common.Address, c *DataComm
 	return nil
 }
 
-// ErrReceiptLog is returned for a log of a tree account that is not a
-// well-formed receipt log of a commit, reveal, data commit or data reveal.
+// ErrReceiptLog is returned for a missing receipt or log, or for a log of
+// a tree account that is not a well-formed receipt log of a commit, reveal,
+// data commit or data reveal.
 var ErrReceiptLog = errors.New("tree account log is not a receipt of the coin or data rules")
 
 var (
@@ -394,7 +395,8 @@ const historySaltChunk = 16
 // reveal, policy reveal and data reveal as a record of ghosttree.CoinMarkers
 // or ghosttree.DataMarkers. Only the coin and data rules write logs from the
 // tree accounts, which hold no code; a log of a tree account that is not one
-// of their receipt logs is ErrReceiptLog.
+// of their receipt logs is ErrReceiptLog. A nil receipt or log also returns
+// ErrReceiptLog. The first error in receipt order discards all records.
 func HistoryRecords(receipts types.Receipts) ([]ghosttree.Record, error) {
 	var (
 		coinAccount = ghosttree.TreeAccount(ghosttree.Coin)
@@ -430,7 +432,13 @@ func HistoryRecords(receipts types.Receipts) ([]ghosttree.Record, error) {
 		return r
 	}
 	for i, receipt := range receipts {
+		if receipt == nil {
+			return nil, fmt.Errorf("%w: receipt %d", ErrReceiptLog, i)
+		}
 		for j, l := range receipt.Logs {
+			if l == nil {
+				return nil, fmt.Errorf("%w: receipt %d, log %d", ErrReceiptLog, i, j)
+			}
 			if l.Address != coinAccount && l.Address != dataAccount {
 				continue
 			}

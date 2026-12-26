@@ -158,6 +158,32 @@ func TestHistoryRecordFirstError(t *testing.T) {
 	}
 }
 
+func TestHistoryRecordsMissingEntries(t *testing.T) {
+	logs := recordLogs()
+	full := &types.Receipt{Logs: logs}
+	bad := &types.Log{Address: logs[0].Address}
+	for _, tc := range []struct {
+		name string
+		rs   types.Receipts
+		at   string
+	}{
+		{"first receipt", types.Receipts{nil, full}, "receipt 0"},
+		{"later receipt", types.Receipts{full, {}, nil, {Logs: []*types.Log{bad}}}, "receipt 2"},
+		{"first log", types.Receipts{{Logs: []*types.Log{nil, logs[0]}}, full}, "receipt 0, log 0"},
+		{"later log", types.Receipts{full, {Logs: []*types.Log{{}, logs[3], nil, bad}}, nil}, "receipt 1, log 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := HistoryRecords(tc.rs)
+			if out != nil || !errors.Is(err, ErrReceiptLog) || err.Error() != fmt.Sprintf("%v: %s", ErrReceiptLog, tc.at) {
+				t.Fatalf("got %v, %v", out, err)
+			}
+		})
+	}
+	if out, err := HistoryRecords(types.Receipts{{}, {Logs: []*types.Log{}}, full}); err != nil || len(out) != 12 {
+		t.Fatalf("empty receipt interrupted valid records: got %d, %v", len(out), err)
+	}
+}
+
 func BenchmarkHistoryRecords(b *testing.B) {
 	logs := recordLogs()
 	salted := []*types.Log{logs[0], logs[6]}
