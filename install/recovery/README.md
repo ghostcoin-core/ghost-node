@@ -66,7 +66,9 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -mod=readonly -o release-recove
    repeat with a fresh challenge. Never overwrite an earlier exchange.
 
 Record the time, tool and source fingerprints, public key fingerprint,
-challenge digest, witness identity and outcome offline. The witness must
+challenge digest, authenticated project-only witness alias and outcome
+offline. Follow the [independent verification procedure](../../docs/emergency-release.md#independent-verification-without-personal-accounts).
+The witness must
 observe that the actual backup was restored. A signature alone only proves
 possession. Confirm retention, availability and independent custody before
 making any decision about rotation or disposal. A passing check neither
