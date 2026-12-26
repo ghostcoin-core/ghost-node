@@ -313,6 +313,12 @@ func TestNoteBucketReturnsTheTagPrefixInPositionOrder(t *testing.T) {
 	}
 }
 
+// Use the ordinary three-read measurement unless the store was built
+// with randomized iterator instrumentation.
+var bucketReadAllocs = func(read func()) float64 {
+	return testing.AllocsPerRun(3, read)
+}
+
 func TestNoteBucketIsAsOfTheAnchor(t *testing.T) {
 	c := newTestChain(t)
 	early := c.taggedBlock(1, 8000, 2)
@@ -397,7 +403,7 @@ func TestNoteBucketIsAsOfTheAnchor(t *testing.T) {
 			}
 			m.work[prefix], m.entries[prefix] = *work, b.Entries
 		}
-		m.allocs = testing.AllocsPerRun(3, func() {
+		m.allocs = bucketReadAllocs(func() {
 			if _, err := ReadNoteBucket(g.h, Coin, 0, 1, 0, anchorBlock.hash()); err != nil {
 				t.Fatal(err)
 			}
