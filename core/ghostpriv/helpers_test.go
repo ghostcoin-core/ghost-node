@@ -382,7 +382,7 @@ func ghostAmount(num, den int64) *big.Int {
 func fillCoinTree(st *state.StateDB, height uint64) {
 	addr := ghosttree.TreeAccount(ghosttree.Coin)
 	st.SetNonce(addr, 1)
-	st.SetState(addr, ghosttree.Slot(ghosttree.SlotLeafCount), common.BigToHash(new(big.Int).Lsh(big.NewInt(1), 32)))
+	st.SetState(addr, ghosttree.Slot(ghosttree.SlotLeafCount), common.BigToHash(new(big.Int).Lsh(big.NewInt(1), uint(ghosttree.Release.Depth))))
 	st.SetState(addr, ghosttree.Slot(ghosttree.SlotLastFilled), common.BigToHash(new(big.Int).SetUint64(height)))
 	st.SetState(addr, ghosttree.Slot(ghosttree.SlotFinalRoot), ghosttree.K("ghost/test-final-root"))
 	for l := uint64(0); l < ghosttree.MaxDepth; l++ {
