@@ -2,7 +2,12 @@
 # Local GitHub API double. Never connect to a service.
 set -euo pipefail
 case "$*" in
-  *publish.yml/runs\?*) echo '{"total_count":1,"workflow_runs":[{"id":15}]}' ;;
+  *publish.yml/runs\?*)
+    case ${QUEUE:-one} in
+      idle) echo '{"total_count":0,"workflow_runs":[]}' ;;
+      many) echo '{"total_count":2,"workflow_runs":[{"id":15},{"id":16}]}' ;;
+      one) echo '{"total_count":1,"workflow_runs":[{"id":15}]}' ;;
+    esac ;;
   *runs/15)
     jq -n --arg sha "$SHA" --arg tag "$TAG" '{
       id:15,repository:{id:1423725445},head_repository:{id:1423725445},

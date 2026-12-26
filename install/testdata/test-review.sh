@@ -28,6 +28,21 @@ deny() {
   if "$@" >refusal.log 2>&1; then echo "unexpected approval: $*" >&2; exit 1; fi
 }
 deny bash install/check-publication.sh
+# Exercise the timer entrypoint using isolated directories and no GitHub login.
+mkdir controller
+sed -e "s|/etc/ghost-review|$PWD/controller|g" -e "s|/var/lib/ghost-review|$PWD/controller|g" \
+  "$here/controller/run.sh" >controller/run.sh
+export CREDENTIALS_DIRECTORY="$PWD/controller"
+ln -s "$2" controller/dist
+cp "$2/install.sh.root.sig" controller/
+echo "$SHA" >controller/revision
+deny bash controller/run.sh
+echo fixture >controller/installation-token
+QUEUE=idle bash controller/run.sh
+deny env QUEUE=many bash controller/run.sh
+echo wrong >controller/revision
+deny bash controller/run.sh
+echo "$SHA" >controller/revision
 deny bash install/review-release.sh 15 "$2" "$2/install.sh"
 deny env DIGEST="sha256:$(printf '%064d' 0)" bash install/review-release.sh 15 "$2" "$2/install.sh.root.sig"
 cp -r "$2" changed
@@ -37,7 +52,7 @@ deny bash install/review-release.sh 15 changed "$2/install.sh.root.sig"
 bash install/review-release.sh 15 "$2" "$2/install.sh.root.sig"
 test -f approved
 mv approved first
-bash install/review-release.sh waiting "$2" "$2/install.sh.root.sig"
+bash controller/run.sh
 test -f approved
 bash install/check-publication.sh
 deny env GITHUB_RUN_ID=16 bash install/check-publication.sh

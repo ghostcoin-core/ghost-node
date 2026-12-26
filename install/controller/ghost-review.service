@@ -1,0 +1,34 @@
+[Unit]
+Description=Check a waiting Ghost node release against the independently approved build
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/ghost-review/revision
+ConditionPathExists=/var/lib/ghost-review/install.sh.root.sig
+ConditionPathIsDirectory=/var/lib/ghost-review/dist
+
+[Service]
+Type=oneshot
+User=ghost-review
+WorkingDirectory=/opt/ghost-review/source
+LoadCredential=installation-token:/run/ghost-review-issuer/installation-token
+ExecStart=/bin/bash install/controller/run.sh
+Environment=PATH=/opt/ghost-review/go/bin:/usr/local/bin:/usr/bin:/bin
+Environment=GOMODCACHE=/opt/ghost-review/modules GOCACHE=/var/cache/ghost-review GOWORK=off
+Environment=GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_OPTIONAL_LOCKS=0
+Environment=GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/opt/ghost-review/source
+Environment=HOME=/run/ghost-review GH_CONFIG_DIR=/run/ghost-review/.config/gh-ghost GH_PROMPT_DISABLED=1
+CacheDirectory=ghost-review
+RuntimeDirectory=ghost-review
+TimeoutStartSec=15min
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
