@@ -367,6 +367,13 @@ func TestOfflinePublication(t *testing.T) {
 	signed[len(signed)-1] ^= 1
 	write(installer+".root.sig", signed)
 	run(true)
+	t.Run("automated review", func(t *testing.T) {
+		cmd := exec.Command("bash", "testdata/test-review.sh", root, dist)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SHA=" + revision, "TAG=" + testTag}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("automated review: %v %s", err, out)
+		}
+	})
 	for _, extra := range []string{"other", ".hidden", "SHA256SUMS", "install.sh.sig"} {
 		path := filepath.Join(dist, extra)
 		write(path, []byte("extraneous"))

@@ -43,6 +43,7 @@ func TestPublishedInventory(t *testing.T) {
 			for file, target := range map[string]string{
 				"testdata/publish.sh": "gh", "publish-checked.sh": "install/publish-checked.sh",
 				"check-publication.sh": "install/check-publication.sh",
+				"review-policy.sh":     "install/review-policy.sh",
 			} {
 				data, err := os.ReadFile(file)
 				if err != nil {

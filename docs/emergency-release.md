@@ -219,3 +219,63 @@ instructions for hosts where the update fails. Check adoption independently.
 Release signing is not chain authority. Network participants
 choose the consensus rules they run. Automatic updates can be disabled at
 installation with `GHOST_NO_UPDATE=1`.
+
+## Automated deployment approval
+
+The independent deployment reviewer can be a dedicated GitHub App.
+This changes only step 5. Both disconnected signatures, the witnessed
+recovery procedure and the separate online release signature remain required.
+Neither the controller nor GitHub receives offline private keys, recovery
+receipts, backup codes or access to a signing device.
+
+### Enrollment
+
+Keep publication disabled during enrollment. The default
+[review policy](../install/review-policy.sh) requires the existing team.
+Use a separately administered controller with its own approved source
+checkout and build inputs. The publisher, build service and repository
+administrators must not control its application credentials or files.
+
+1. Install a dedicated [deployment protection app](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/create-custom-protection-rules)
+   only on the node repository. It needs Actions and Contents read,
+   Checks and Deployments write. Keep its private key outside this
+   repository and Actions. Use short-lived installation tokens.
+2. Enable its custom rule on the protected release environment. Retain
+   the team gate while checking the rule. Through a reviewed source
+   change set `review_app` to the numeric app ID, not the installation
+   ID. Never select the approver through dispatch inputs. App mode
+   refuses team approvals and requires the enrolled app's check.
+3. Rehearse with disposable credentials and no publication key in an
+   isolated environment. Verify denial on mismatches and loss of the
+   controller. Only transition away from the team gate once the custom
+   rule and app identity have been independently verified. Preserve
+   branch restrictions and prohibit administrator bypass. Disable
+   publication before rotating or retiring a controller.
+
+### Controller
+
+Run on Linux from the independently authenticated exact revision, with
+its Go dependencies already cached, GitHub CLI, Python 3, Bash and jq.
+Prepare a separate flat directory of the 13 unsigned files following the
+release workflow's build and packaging steps. Use the independently
+confirmed issue timestamp in place of the workflow clock. Include the
+patched installer, both launchers, both Windows setup files, four archives
+and four verifiers. This is distinct from the disconnected reviewer's
+unpacked input directory. Never populate it from the candidate download.
+
+With an installation token injected as GH_TOKEN, invoke once per waiting
+request from a serialized controller. The final argument is the public
+binary signature pair already returned from the offline ceremony.
+
+```sh
+bash install/review-release.sh waiting /review/dist /review/install.sh.root.sig
+```
+
+An authenticated deployment webhook handler may supply the numeric run ID
+instead of `waiting`. Neither mode checks out a requested revision. The
+controller checks the exact protected source, run, tag and artifact digest,
+compares every byte to its own payload and verifies the offline authorization
+before reporting success. The publisher rechecks the app's decision before
+signing and publication. A repeated delivery can resume a matching decision.
+Never approve ambiguous, missing or conflicting records. The controller
+does not publish or hold the online release key.

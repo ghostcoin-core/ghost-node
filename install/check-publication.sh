@@ -19,8 +19,16 @@ build=$(build_of "$TAG") || refuse "invalid release tag"
 [[ $SHA =~ ^[a-f0-9]{40}$ && $build -gt 0 ]] || refuse "invalid release revision"
 run=$(gh api "$repo/actions/runs/$CANDIDATE")
 candidate_file=$(gh api "$repo/actions/artifacts/$ARTIFACT")
-reviews=$(gh api "$repo/actions/runs/$GITHUB_RUN_ID/approvals")
-jq -en --argjson run "$run" --argjson file "$candidate_file" --argjson reviews "$reviews" \
+# shellcheck source=install/review-policy.sh
+source "$(dirname "$0")/review-policy.sh"
+if [[ $review_app == team ]]; then
+  reviews=$(gh api "$repo/actions/runs/$GITHUB_RUN_ID/approvals")
+else
+  review_context "$(jq -er .digest <<<"$candidate_file")" || refuse "unconfigured app or missing artifact digest"
+  check_app_review || refuse "missing independent app decision for this attempt"
+  reviews='[]'
+fi
+jq -en --arg method "$review_app" --argjson run "$run" --argjson file "$candidate_file" --argjson reviews "$reviews" \
   --arg sha "$SHA" --arg tag "$TAG" --arg repo "$GITHUB_REPOSITORY" \
   --arg publisher "$GITHUB_ACTOR_ID" --arg candidate "$CANDIDATE" --arg artifact "$ARTIFACT" '
   def user: .type == "User" and (.id | type == "number" and . > 0);
@@ -31,9 +39,9 @@ jq -en --argjson run "$run" --argjson file "$candidate_file" --argjson reviews "
   ($file.id | tostring) == $artifact and $file.expired == false and
   $file.workflow_run.id == $run.id and $file.workflow_run.head_sha == $sha and
   $file.name == ("release-candidate-" + ($run.run_attempt | tostring)) and
-  any($reviews[]; .state == "approved" and any(.environments[]; .name == "release") and
+  ($method != "team" or any($reviews[]; .state == "approved" and any(.environments[]; .name == "release") and
     (.user | user) and (.user.id | tostring) != $publisher and
-    .user.id != $run.actor.id and .user.id != $run.triggering_actor.id)
+    .user.id != $run.actor.id and .user.id != $run.triggering_actor.id))
 ' >/dev/null || refuse "missing distinct release approval or mismatched build provenance"
 
 # Immediately before publication our own draft will also be listed.
