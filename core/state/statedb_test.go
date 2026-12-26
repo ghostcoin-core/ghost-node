@@ -1189,3 +1189,103 @@ func TestDeleteStorage(t *testing.T) {
 		t.Fatalf("difference found:\nfast: %v\nslow: %v\n", fastRes, slowRes)
 	}
 }
+
+// A copy made between transactions must carry the first values from the
+// start of the block. Path history needs them to recover a committed copy.
+func TestCopyHistory(t *testing.T) {
+	for _, scheme := range []string{rawdb.HashScheme, rawdb.PathScheme} {
+		t.Run(scheme, func(t *testing.T) {
+			disk, err := rawdb.NewDatabaseWithFreezer(rawdb.NewMemoryDatabase(), t.TempDir(), "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer disk.Close()
+			cfg := &triedb.Config{HashDB: &hashdb.Config{}}
+			if scheme == rawdb.PathScheme {
+				cfg = &triedb.Config{PathDB: &pathdb.Config{StateHistory: 8}}
+			}
+			db := NewDatabaseWithConfig(disk, cfg)
+			defer db.TrieDB().Close()
+			open := func(root common.Hash) *StateDB {
+				t.Helper()
+				s, err := New(root, db, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			commit := func(s *StateDB, n uint64) common.Hash {
+				t.Helper()
+				h, err := s.Commit(n, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := db.TrieDB().Commit(h, false); err != nil {
+					t.Fatal(err)
+				}
+				return h
+			}
+			owner, fresh := common.Address{1}, common.Address{2}
+			used, free := common.Hash{31: 1}, common.Hash{31: 2}
+			first, second := common.Hash{30: 1}, common.Hash{30: 2}
+			s := open(types.EmptyRootHash)
+			s.SetBalance(owner, uint256.NewInt(17))
+			s.SetState(owner, used, first)
+			parent := commit(s, 1)
+			s = open(parent)
+			account := types.SlimAccountRLP(s.getStateObject(owner).data)
+			s.SetNonce(owner, 1)
+			s.SetState(owner, used, second)
+			s.SetState(owner, free, second)
+			s.SetNonce(fresh, 1)
+			expected := s.IntermediateRoot(false)
+
+			usedHash, freeHash := crypto.Keccak256Hash(used[:]), crypto.Keccak256Hash(free[:])
+			slot, err := rlp.EncodeToBytes(common.TrimLeftZeroes(first[:]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantAccounts := map[common.Address][]byte{owner: account, fresh: nil}
+			wantSlots := map[common.Address]map[common.Hash][]byte{owner: {usedHash: slot, freeHash: nil}}
+			check := func(c *StateDB) {
+				t.Helper()
+				if !reflect.DeepEqual(c.accountsOrigin, wantAccounts) || !reflect.DeepEqual(c.storagesOrigin, wantSlots) {
+					t.Fatalf("wrong state history: %d accounts, %d slots", len(c.accountsOrigin), len(c.storagesOrigin[owner]))
+				}
+			}
+			check(s)
+			child := s.Copy()
+			check(child)
+			grandchild := child.Copy()
+			check(grandchild)
+			// Change the first copy's buffers and maps in both dimensions.
+			child.accountsOrigin[owner][0]++
+			child.storagesOrigin[owner][usedHash][0]++
+			delete(child.accountsOrigin, fresh)
+			delete(child.storagesOrigin[owner], freeHash)
+			check(s)
+			check(grandchild)
+			delete(child.storagesOrigin, owner)
+			check(s)
+			check(grandchild)
+			s.SetNonce(owner, 2)
+			s.SetState(owner, used, common.Hash{})
+			if got := commit(grandchild, 2); got != expected {
+				t.Fatalf("committed root %x, want %x", got, expected)
+			}
+			read := open(expected)
+			if read.GetNonce(owner) != 1 || read.GetNonce(fresh) != 1 || read.GetState(owner, used) != second || read.GetState(owner, free) != second || read.Error() != nil {
+				t.Fatalf("wrong copied state after commit: %v", read.Error())
+			}
+			if scheme == rawdb.PathScheme {
+				if err := db.TrieDB().Recover(parent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			restored := open(parent)
+			if restored.GetNonce(owner) != 0 || restored.Exist(fresh) || restored.GetState(owner, used) != first || restored.GetState(owner, free) != (common.Hash{}) || restored.Error() != nil {
+				t.Fatalf("wrong original state after recovery: %v", restored.Error())
+			}
+		})
+	}
+}
