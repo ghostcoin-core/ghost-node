@@ -337,18 +337,18 @@ func applyGhostBundleWith(config ctypes.ChainConfigurator, gp *GasPool, statedb 
 	return ghostNativeReceipt(config, statedb, header, blockHash, tx, gas, usedGas), nil
 }
 
-// ghostPublicRoots is the public root of a block being applied, at most one,
-// and the count of the binding transactions after it applied so far.
+// ghostPublicRoots holds the checked bindings and the number consumed.
+// A nil slice means no root has been applied. A valid root is nonempty.
 type ghostPublicRoots struct {
-	root *ghostpriv.PublicRoot
-	next int
+	bindings []types.GhostBinding
+	next     int
 }
 
 // finish checks, at the end of the block, that every binding the root lists
 // was applied: a root with bindings the block does not hold is invalid.
 func (r *ghostPublicRoots) finish() error {
-	if r.root != nil && r.next != len(r.root.Bindings) {
-		return fmt.Errorf("%w: root of %d, block of %d", ghostpriv.ErrPublicRootCount, len(r.root.Bindings), r.next)
+	if r.bindings != nil && r.next != len(r.bindings) {
+		return fmt.Errorf("%w: root of %d, block of %d", ghostpriv.ErrPublicRootCount, len(r.bindings), r.next)
 	}
 	return nil
 }
@@ -378,7 +378,7 @@ func ghostBlockBindings(statedb *state.StateDB, genesis common.Hash, txs []*type
 // applyGhostPublicRoot applies a public root (type 0x56) in the block of
 // header: the block's first and only one, before every binding transaction
 // of the block. It checks the root against the bindings the node built from
-// the block's binding transactions (ghostpriv.CheckPublicRoot) with the
+// the block's binding transactions (ghostpriv.CheckPublicRootForBlock) with the
 // active proof verifier; any failure makes the block invalid. The root takes
 // no gas and changes no state; its receipt is of type 0x56, status
 // successful, with no gas and no logs.
@@ -386,7 +386,7 @@ func applyGhostPublicRoot(config ctypes.ChainConfigurator, statedb *state.StateD
 	if tx.Type() != types.GhostPublicRootTxType {
 		return nil, fmt.Errorf("%w: type %#x is not a public root", types.ErrTxTypeNotSupported, tx.Type())
 	}
-	if roots.root != nil {
+	if roots.bindings != nil {
 		return nil, ghostpriv.ErrPublicRootRepeated
 	}
 	env := &ghostpriv.BlockEnv{
@@ -395,11 +395,11 @@ func applyGhostPublicRoot(config ctypes.ChainConfigurator, statedb *state.StateD
 		ChainID: config.GetChainID(),
 		Genesis: genesis,
 	}
-	root, err := ghostpriv.CheckPublicRoot(env, ghostpriv.ActiveVerifier(), tx.GhostPublicRootEnvelope(), bindings)
+	verified, err := ghostpriv.CheckPublicRootForBlock(env, ghostpriv.ActiveVerifier(), tx, bindings)
 	if err != nil {
 		return nil, err
 	}
-	roots.root = root
+	roots.bindings = verified
 	return ghostNativeReceipt(config, statedb, header, blockHash, tx, 0, usedGas), nil
 }
 
@@ -418,11 +418,11 @@ func applyGhostBindingTx(config ctypes.ChainConfigurator, gp *GasPool, statedb *
 	if !ok {
 		return nil, fmt.Errorf("%w: type %#x is not a binding transaction", types.ErrTxTypeNotSupported, tx.Type())
 	}
-	if roots.root == nil {
+	if roots.bindings == nil {
 		return nil, ghostpriv.ErrPublicRootMissing
 	}
-	if roots.next >= len(roots.root.Bindings) {
-		return nil, fmt.Errorf("%w: root of %d, block of more", ghostpriv.ErrPublicRootCount, len(roots.root.Bindings))
+	if roots.next >= len(roots.bindings) {
+		return nil, fmt.Errorf("%w: root of %d, block of more", ghostpriv.ErrPublicRootCount, len(roots.bindings))
 	}
 	if err := tx.CheckGhostBindingShape(); err != nil {
 		return nil, err
@@ -435,7 +435,7 @@ func applyGhostBindingTx(config ctypes.ChainConfigurator, gp *GasPool, statedb *
 	if err != nil {
 		return nil, err
 	}
-	if node != roots.root.Bindings[roots.next] {
+	if node != roots.bindings[roots.next] {
 		return nil, fmt.Errorf("%w: binding %d of the root is not the block's", ghostpriv.ErrPublicRootBinding, roots.next)
 	}
 	roots.next++
