@@ -597,10 +597,32 @@ func checkRevealFields(st StateDB, env *BlockEnv, r *Reveal) (Fee, RevealFailure
 	return fee, RevealPassed, nil
 }
 
+const (
+	keepDecodedProof     = false
+	transferDecodedProof = true
+)
+
+// verifierProof gives the verifier independent bytes it can retain. Checks
+// return the decoded proof, so the verifier gets a copy. Application can
+// hand over the decoder's private copy because only the fields used for
+// settlement are needed after verification.
+func verifierProof(proof *[]byte, transfer bool) []byte {
+	if !transfer {
+		return common.CopyBytes(*proof)
+	}
+	owned := *proof
+	*proof = nil
+	return owned
+}
+
 // CheckReveal runs checks 1 to 11 of a reveal against the state before it
 // and returns the decoded reveal and the window fee it pays: that of the
 // including block's window or of the window before it. It changes nothing.
 func CheckReveal(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte) (*Reveal, Fee, error) {
+	return checkReveal(st, env, verifier, envelope, keepDecodedProof)
+}
+
+func checkReveal(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte, transfer bool) (*Reveal, Fee, error) {
 	// Checks 1 to 9.
 	r, fee, _, err := CheckRevealWithoutProof(st, env, envelope)
 	if err != nil {
@@ -616,7 +638,7 @@ func CheckReveal(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte) 
 	if verifier == nil {
 		verifier = DefaultVerifier()
 	}
-	if err := verifier.VerifyReveal(in, common.CopyBytes(r.Proof)); err != nil {
+	if err := verifier.VerifyReveal(in, verifierProof(&r.Proof, transfer)); err != nil {
 		return nil, Fee{}, fmt.Errorf("%w: %w", ErrRevealProof, err)
 	}
 	return r, fee, nil
@@ -639,7 +661,7 @@ const (
 // the version has it, and adds out plus fee to the total out. The gas is the
 // caller's. On an error nothing is changed.
 func ApplyReveal(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte) error {
-	r, fee, err := CheckReveal(st, env, verifier, envelope)
+	r, fee, err := checkReveal(st, env, verifier, envelope, transferDecodedProof)
 	if err != nil {
 		return err
 	}
@@ -893,13 +915,13 @@ func (r *DataReveal) VerifyInputs(purpose byte, chainID uint64, genesis common.H
 // before it and returns the decoded data reveal and its purpose. It changes
 // nothing.
 func CheckDataReveal(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte) (*DataReveal, byte, error) {
-	r, purpose, _, err := checkDataReveal(st, env, verifier, envelope)
+	r, purpose, _, err := checkDataReveal(st, env, verifier, envelope, keepDecodedProof)
 	return r, purpose, err
 }
 
 // checkDataReveal is CheckDataReveal that also returns the window fee the
 // data reveal pays, split by the cover rule.
-func checkDataReveal(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte) (*DataReveal, byte, Fee, error) {
+func checkDataReveal(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte, transfer bool) (*DataReveal, byte, Fee, error) {
 	// Checks 1 to 3: type, length, version and amount words.
 	r, err := DecodeDataReveal(envelope)
 	if err != nil {
@@ -966,7 +988,7 @@ func checkDataReveal(st StateDB, env *BlockEnv, verifier Verifier, envelope []by
 	if verifier == nil {
 		verifier = DefaultVerifier()
 	}
-	if err := verifier.VerifyReveal(in, common.CopyBytes(r.Proof)); err != nil {
+	if err := verifier.VerifyReveal(in, verifierProof(&r.Proof, transfer)); err != nil {
 		return nil, 0, Fee{}, fmt.Errorf("%w: %w", ErrDataRevealProof, err)
 	}
 	return r, purpose, fee, nil
@@ -980,7 +1002,7 @@ func checkDataReveal(st StateDB, env *BlockEnv, verifier Verifier, envelope []by
 // neither tree and credits nothing else. The gas is the caller's. On an
 // error nothing is changed.
 func ApplyDataReveal(st StateDB, env *BlockEnv, verifier Verifier, envelope []byte) error {
-	r, purpose, fee, err := checkDataReveal(st, env, verifier, envelope)
+	r, purpose, fee, err := checkDataReveal(st, env, verifier, envelope, transferDecodedProof)
 	if err != nil {
 		return err
 	}
