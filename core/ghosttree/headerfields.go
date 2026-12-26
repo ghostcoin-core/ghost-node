@@ -43,12 +43,19 @@ func ReadHeaderFields(st StateDB, height uint64) (*HeaderFields, error) {
 		f   HeaderFields
 		err error
 	)
-	if f.CoinTreeRoot, err = Root(st, Coin); err != nil {
+	if err = Release.Check(); err != nil {
 		return nil, err
 	}
-	if f.DataTreeRoot, err = Root(st, Data); err != nil {
-		return nil, err
+	// The two roots and the lookup digest describe the same post-block
+	// state. Reuse the validated frontiers for this read only.
+	var trees [2]*treeState
+	for _, k := range []Kind{Coin, Data} {
+		if trees[k], err = load(Release, st, k); err != nil {
+			return nil, err
+		}
 	}
+	f.CoinTreeRoot = trees[Coin].frontierRoot(Release, Coin)
+	f.DataTreeRoot = trees[Data].frontierRoot(Release, Data)
 	if f.DataMarkerRoot, err = DataMarkerRoot(st); err != nil {
 		return nil, err
 	}
@@ -61,9 +68,11 @@ func ReadHeaderFields(st StateDB, height uint64) (*HeaderFields, error) {
 	if f.CoinMarkerRoot, err = CoinMarkerRoot(st); err != nil {
 		return nil, err
 	}
-	if f.LookupDigest, err = LookupDigest(st, height); err != nil {
+	lookup, err := readBlockLookup(st, height, trees)
+	if err != nil {
 		return nil, err
 	}
+	f.LookupDigest = lookup.Digest()
 	return &f, nil
 }
 

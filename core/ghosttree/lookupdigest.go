@@ -93,9 +93,19 @@ func markerList(kind Kind) byte {
 	return listCoinMarkers
 }
 
-func recordKey(list, field byte) common.Hash {
-	return K(TagBlockLookupSlot, []byte{list, field})
+// There are two fixed slots for each of the four block lists.
+var recordKeys = buildRecordKeys()
+
+func buildRecordKeys() (keys [listDataMarkers + 1][recordStart + 1]common.Hash) {
+	for list := range keys {
+		for field := range keys[list] {
+			keys[list][field] = K(TagBlockLookupSlot, []byte{byte(list), byte(field)})
+		}
+	}
+	return keys
 }
+
+func recordKey(list, field byte) common.Hash { return recordKeys[list][field] }
 
 // noteBlockStart writes the record of a list with the first change of the
 // block at height: start is the position that change takes.
@@ -176,12 +186,18 @@ func ReadBlockLookup(st StateDB, height uint64) (*BlockLookup, error) {
 	if err := Release.Check(); err != nil {
 		return nil, err
 	}
+	return readBlockLookup(st, height, [2]*treeState{})
+}
+
+// A caller that has read the trees from this same state can supply them.
+// Otherwise blockLeaves reads each tree at its ordinary point in the order.
+func readBlockLookup(st StateDB, height uint64, trees [2]*treeState) (*BlockLookup, error) {
 	b := new(BlockLookup)
 	var err error
-	if b.CoinStart, b.CoinTags, err = blockLeaves(Release, st, Coin, height); err != nil {
+	if b.CoinStart, b.CoinTags, err = blockLeaves(Release, st, Coin, height, trees[Coin]); err != nil {
 		return nil, err
 	}
-	if b.DataStart, b.DataTags, err = blockLeaves(Release, st, Data, height); err != nil {
+	if b.DataStart, b.DataTags, err = blockLeaves(Release, st, Data, height, trees[Data]); err != nil {
 		return nil, err
 	}
 	if b.CoinMarkers, err = blockMarkers(st, Coin, height); err != nil {
@@ -206,10 +222,13 @@ func LookupDigest(st StateDB, height uint64) (common.Hash, error) {
 // blockLeaves returns the start and the tags of the leaves the block at
 // height appended to the tree of a kind. A block appends to one tree only,
 // as a tree that fills takes no more leaves in its block.
-func blockLeaves(p Params, st StateDB, kind Kind, height uint64) (uint64, []LookupTag, error) {
-	s, err := load(p, st, kind)
-	if err != nil {
-		return 0, nil, err
+func blockLeaves(p Params, st StateDB, kind Kind, height uint64, s *treeState) (uint64, []LookupTag, error) {
+	if s == nil {
+		var err error
+		s, err = load(p, st, kind)
+		if err != nil {
+			return 0, nil, err
+		}
 	}
 	start, changed, err := blockStart(st, leafList(kind), height)
 	if err != nil {
