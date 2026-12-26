@@ -118,10 +118,13 @@ func EligibleRoot(chain HeaderLookup, parent *types.Header, kind Kind, root comm
 	var (
 		cur      = parent
 		eligible = false
+		forkHash common.Hash
 	)
 	for {
 		n := cur.Number.Uint64()
-		if chain.GetCanonicalHash(n) == cur.Hash() {
+		if canonical := chain.GetCanonicalHash(n); canonical == cur.Hash() {
+			// Keep this exact observation for the final consistency check.
+			forkHash = canonical
 			break
 		}
 		if r := HeaderRoot(cur, kind); r != nil && *r == root {
@@ -136,7 +139,7 @@ func EligibleRoot(chain HeaderLookup, parent *types.Header, kind Kind, root comm
 		}
 		cur = next
 	}
-	fork, forkHash := cur.Number.Uint64(), cur.Hash()
+	fork := cur.Number.Uint64()
 	if fork > headNumber {
 		return false, fmt.Errorf("%w: indexed up to block %d, needed up to %d", ErrIndexNotReady, headNumber, fork)
 	}
@@ -300,7 +303,9 @@ func planIndexMove(db RootIndexStore, chain HeaderLookup, head *types.Header) (*
 			return nil, err
 		}
 	}
-	for old.Hash() != cur.Hash() {
+	// The header cache commonly returns the same immutable parent for
+	// both walks. Separate copies still require the hash comparison.
+	for old != cur && old.Hash() != cur.Hash() {
 		if err := disconnect(old); err != nil {
 			return nil, err
 		}

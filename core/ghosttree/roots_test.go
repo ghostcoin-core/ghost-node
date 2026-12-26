@@ -19,7 +19,9 @@ package ghosttree
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
+	"slices"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -361,5 +363,94 @@ func TestEmptyMarkerSetRoot(t *testing.T) {
 	}
 	if got, err := DataMarkerRoot(st); err != nil || got != want {
 		t.Errorf("one coin and one data leaf: %x, %v; want %x", got, err, want)
+	}
+}
+
+// rootWalkChain can model both a header cache returning its original
+// objects and a reader returning fresh copies for the same block.
+type rootWalkChain struct {
+	*stubChain
+	copies   bool
+	reads    []uint64
+	changeAt int
+}
+
+func (c *rootWalkChain) GetHeader(hash common.Hash, number uint64) *types.Header {
+	h := c.stubChain.GetHeader(hash, number)
+	if c.copies && h != nil {
+		return types.CopyHeader(h)
+	}
+	return h
+}
+
+func (c *rootWalkChain) GetCanonicalHash(n uint64) common.Hash {
+	c.reads = append(c.reads, n)
+	h := c.stubChain.GetCanonicalHash(n)
+	if len(c.reads) == c.changeAt {
+		h[0] ^= 1
+	}
+	return h
+}
+
+// Only the hash computed at the fork can be reused. Both canonical
+// heights must still be read again after inspecting the index.
+func TestRootWalkRechecksFork(t *testing.T) {
+	chain := newStubChain()
+	defer chain.db.Close()
+	blocks := chain.extend(nil, 0, 11)
+	chain.setHead(t, blocks[10])
+	side := chain.extend(blocks[6], 100, 2)
+	for _, tc := range []struct {
+		name   string
+		parent *types.Header
+		root   common.Hash
+		want   bool
+		reads  []uint64
+	}{
+		{"canonical", blocks[6], testRoot(Coin, 2), true, []uint64{10, 6, 2, 10, 6}},
+		{"absent", blocks[6], testRoot(Coin, 900), false, []uint64{10, 6, 10, 6}},
+		{"side", side[1], testRoot(Coin, 100), true, []uint64{10, 8, 7, 6, 10, 6}},
+		{"beforeFork", side[1], testRoot(Coin, 2), true, []uint64{10, 8, 7, 6, 2, 10, 6}},
+		{"aboveFork", side[1], testRoot(Coin, 7), false, []uint64{10, 8, 7, 6, 10, 6}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, copies := range []bool{false, true} {
+				c := &rootWalkChain{stubChain: chain, copies: copies}
+				wantEligible(t, c, tc.parent, Coin, tc.root, tc.want, "stable")
+				if !slices.Equal(c.reads, tc.reads) {
+					t.Fatalf("canonical reads %v, want %v", c.reads, tc.reads)
+				}
+				for _, i := range []int{len(tc.reads) - 1, len(tc.reads)} {
+					c.reads, c.changeAt = nil, i
+					wantNotReady(t, c, tc.parent, Coin, tc.root, ErrIndexNotReady, "changed canonical hash")
+					if !slices.Equal(c.reads, tc.reads[:i]) {
+						t.Fatalf("read %d changed, got %v", i, c.reads)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRootWalkCopiedHeaders(t *testing.T) {
+	chain := newStubChain()
+	defer chain.db.Close()
+	blocks := chain.extend(nil, 0, 11)
+	chain.setHead(t, blocks[10])
+	side := chain.extend(blocks[6], 100, 5)
+	next := chain.extend(blocks[10], 200, 2)
+	for _, head := range []*types.Header{blocks[10], blocks[6], next[0], next[1], side[0], side[3], side[4]} {
+		cached, err := planIndexMove(chain.db, chain, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copied, err := planIndexMove(chain.db, &rootWalkChain{stubChain: chain, copies: true}, types.CopyHeader(head))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cached.clear != copied.clear || !maps.Equal(cached.deletes, copied.deletes) ||
+			!maps.Equal(cached.writes, copied.writes) {
+			t.Fatalf("different index plans at height %v", head.Number)
+		}
 	}
 }
