@@ -191,8 +191,14 @@ func SortedWitnessesLimited(st StateDB, set IndexedSet, limit uint64) (witnesses
 		return nil, nil, common.Hash{}, s.corrupt("%d linked leaves, count %d", len(leaves), count)
 	}
 
-	// Every level of the tree over the used positions; the rest are the
-	// default nodes.
+	// The walk rejected duplicate positions. An in-range position for
+	// every rank therefore implies that the positions cover [0, n).
+	// This includes every valid marker set and gap-free lookup sets.
+	if densePositions(positions) {
+		return s.denseWitnesses(positions, leaves)
+	}
+
+	// A lookup can skip global positions. Allocate only its occupied nodes.
 	levels := make([]map[uint64]common.Hash, MarkerSetDepth+1)
 	levels[0] = make(map[uint64]common.Hash, len(leaves))
 	for i, l := range leaves {
@@ -215,6 +221,47 @@ func SortedWitnessesLimited(st StateDB, set IndexedSet, limit uint64) (witnesses
 		}
 		levels[level+1] = up
 	}
+	return s.sortedRecords(positions, leaves, nodeAt)
+}
+
+func densePositions(positions []uint64) bool {
+	for _, pos := range positions {
+		if pos >= uint64(len(positions)) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *iset) denseWitnesses(positions []uint64, leaves []setLeaf) ([][]byte, []common.Hash, common.Hash, error) {
+	sp := s.sp
+	var levels [MarkerSetDepth + 1][]common.Hash
+	levels[0] = make([]common.Hash, len(leaves))
+	for i, l := range leaves {
+		levels[0][positions[i]] = sp.hashLeaf(l)
+	}
+	nodeAt := func(level int, i uint64) common.Hash {
+		if i < uint64(len(levels[level])) {
+			return levels[level][i]
+		}
+		return sp.defaultNode(level, i)
+	}
+	// A populated prefix of width n has ceil(n/2) parents. Only the
+	// right child of the final pair can be absent.
+	for level := 0; level < MarkerSetDepth; level++ {
+		row := levels[level]
+		up := make([]common.Hash, (len(row)+1)/2)
+		for i := range up {
+			up[i] = sp.hashNode(level, row[2*i], nodeAt(level, uint64(2*i+1)))
+		}
+		levels[level+1] = up
+	}
+	return s.sortedRecords(positions, leaves, nodeAt)
+}
+
+// Validate the stored root before materializing witnesses in link order.
+func (s *iset) sortedRecords(positions []uint64, leaves []setLeaf, nodeAt func(int, uint64) common.Hash) (witnesses [][]byte, keys []common.Hash, root common.Hash, err error) {
+	sp := s.sp
 	root = nodeAt(MarkerSetDepth, 0)
 	if stored := s.root(); stored != root {
 		return nil, nil, common.Hash{}, s.corrupt("leaves fold to %x, stored root %x", root, stored)
