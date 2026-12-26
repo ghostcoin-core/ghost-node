@@ -106,11 +106,15 @@ const (
 
 // K is the tagged hash: Keccak-256 with the original padding over the tag's
 // length as one byte, the tag's ASCII bytes and the inputs in order.
-func K(tag string, inputs ...[]byte) common.Hash {
-	data := make([][]byte, 0, len(inputs)+1)
-	data = append(data, append([]byte{byte(len(tag))}, tag...))
-	data = append(data, inputs...)
-	return common.BytesToHash(crypto.Keccak256(data...))
+func K(tag string, inputs ...[]byte) (h common.Hash) {
+	d := crypto.NewKeccakState()
+	d.Write([]byte{byte(len(tag))})
+	d.Write([]byte(tag))
+	for _, input := range inputs {
+		d.Write(input)
+	}
+	d.Read(h[:])
+	return h
 }
 
 // EmptyLeaf is the value of an unused leaf position.
