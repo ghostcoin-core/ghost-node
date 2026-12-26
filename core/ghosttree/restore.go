@@ -19,6 +19,7 @@ package ghosttree
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -185,7 +186,8 @@ func (t *RestoreTail) Next(hash common.Hash) ([4][]RestoreEntry, error) {
 	}
 	ends := t.ends
 	var out [4][]RestoreEntry
-	for _, at := range slots {
+	for len(slots) != 0 {
+		at := slots[0]
 		k := at.kind
 		if !k.stored() {
 			return empty, fmt.Errorf("%w: invalid history kind %d", ErrCorruptHistory, k)
@@ -200,26 +202,27 @@ func (t *RestoreTail) Next(hash common.Hash) ([4][]RestoreEntry, error) {
 		if at.treeIndex != s.index || uint64(at.position) != s.count {
 			return empty, fmt.Errorf("%w: %v block %d does not continue index %d at %d", ErrCorruptHistory, k, n, s.index, s.count)
 		}
-		rec, err := h.mustRead(at)
+		size := restoreRunLength(slots)
+		start := len(out[k])
+		out[k], err = h.readRestoreRun(slots[:size], n, out[k])
 		if err != nil {
 			return empty, err
 		}
-		if rec.number != n {
-			return empty, fmt.Errorf("%w: %v index %d position %d belongs to block %d, want %d", ErrCorruptHistory, k, s.index, at.position, rec.number, n)
-		}
-		out[k] = append(out[k], RestoreEntry{Index: s.index, Position: at.position, Leaf: rec.leaf, Tag: noteTag(&rec.note)})
+		slots = slots[size:]
 		if k.IsMarkers() {
-			s.count++
+			s.count += uint64(size)
 			continue
 		}
-		page := s.restoreAppend(h.p, k, rec.leaf)
-		if s.count%PageLeaves == 0 {
-			root, ok, err := rawdb.ReadGhostTreePageRoot(h.db, uint8(k), s.index, at.position/PageLeaves)
-			if err != nil {
-				return empty, err
-			}
-			if ok && page != root {
-				return empty, fmt.Errorf("%w: %v tree %d page %d", ErrPageMismatch, k, s.index, at.position/PageLeaves)
+		for _, entry := range out[k][start:] {
+			page := s.restoreAppend(h.p, k, entry.Leaf)
+			if s.count%PageLeaves == 0 {
+				root, ok, err := rawdb.ReadGhostTreePageRoot(h.db, uint8(k), s.index, entry.Position/PageLeaves)
+				if err != nil {
+					return empty, err
+				}
+				if ok && page != root {
+					return empty, fmt.Errorf("%w: %v tree %d page %d", ErrPageMismatch, k, s.index, entry.Position/PageLeaves)
+				}
 			}
 		}
 	}
@@ -238,6 +241,65 @@ func (t *RestoreTail) Next(hash common.Hash) ([4][]RestoreEntry, error) {
 		}
 	}
 	t.ends, t.parent, t.number = ends, hash, n
+	return out, nil
+}
+
+// restoreRunLength takes a nonempty prefix of consecutive positions of
+// one tree. Stop at a page boundary so no read can pass a page check or
+// rollover, even at the last uint32 position.
+func restoreRunLength(slots []slot) int {
+	first := slots[0]
+	limit := min(len(slots), PageLeaves-int(first.position%PageLeaves))
+	size := 1
+	for size < limit && slots[size] == (slot{first.kind, first.treeIndex, first.position + uint32(size)}) {
+		size++
+	}
+	return size
+}
+
+// readRestoreRun appends the validated entries in slot order. Release
+// the iterator before any point read, frontier work or page root lookup.
+func (h *History) readRestoreRun(slots []slot, number uint64, out []RestoreEntry) ([]RestoreEntry, error) {
+	var reader *rawdb.GhostTreeLeafRange
+	if len(slots) >= minLeafScan {
+		out = slices.Grow(out, len(slots))
+		first := slots[0]
+		var err error
+		reader, err = rawdb.OpenGhostTreeLeafRange(h.db, uint8(first.kind), first.treeIndex, first.position)
+		if err != nil {
+			return nil, err
+		}
+		if reader != nil {
+			defer reader.Release()
+		}
+	}
+	for _, at := range slots {
+		var rec stored
+		var err error
+		if reader != nil {
+			var enc []byte
+			enc, err = reader.Next(at.position)
+			if err != nil {
+				return nil, err
+			}
+			if enc == nil {
+				reader.Release()
+				reader = nil
+			} else {
+				rec, err = storedValue(enc)
+			}
+		}
+		if reader == nil {
+			rec, err = h.mustRead(at)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if rec.number != number {
+			return nil, fmt.Errorf("%w: %v index %d position %d belongs to block %d, want %d", ErrCorruptHistory, at.kind, at.treeIndex, at.position, rec.number, number)
+		}
+		out = append(out, RestoreEntry{Index: at.treeIndex, Position: at.position, Leaf: rec.leaf, Tag: noteTag(&rec.note)})
+	}
 	return out, nil
 }
 
