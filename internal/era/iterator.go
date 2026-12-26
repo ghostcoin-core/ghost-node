@@ -45,7 +45,10 @@ func NewIterator(e *Era) (*Iterator, error) {
 // items have been read or an error has halted its progress. Block, Receipts,
 // and BlockAndReceipts should no longer be called after false is returned.
 func (it *Iterator) Next() bool {
-	return it.inner.Next()
+	// Decoded values own their data. Only this iterator can still
+	// access its three readers, even if a field was skipped.
+	r := it.inner
+	return r.advance(r.Header, r.Body, r.Receipts)
 }
 
 // Number returns the current number block the iterator will return.
@@ -137,6 +140,11 @@ func NewRawIterator(e *Era) (*RawIterator, error) {
 // Receipts, TotalDifficulty will be set to nil in the case returning false or
 // finding an error and should therefore no longer be read from.
 func (it *RawIterator) Next() bool {
+	// A caller may still hold an earlier entry's raw readers.
+	return it.advance(nil, nil, nil)
+}
+
+func (it *RawIterator) advance(header, body, receipts io.Reader) bool {
 	// Clear old errors.
 	it.err = nil
 	if it.e.m.start+it.e.m.count <= it.next {
@@ -152,17 +160,17 @@ func (it *RawIterator) Next() bool {
 		return false
 	}
 	var n int64
-	if it.Header, n, it.err = newSnappyReader(it.e.s, TypeCompressedHeader, off); it.err != nil {
+	if it.Header, n, it.err = snappyReader(it.e.s, TypeCompressedHeader, off, header); it.err != nil {
 		it.clear()
 		return true
 	}
 	off += n
-	if it.Body, n, it.err = newSnappyReader(it.e.s, TypeCompressedBody, off); it.err != nil {
+	if it.Body, n, it.err = snappyReader(it.e.s, TypeCompressedBody, off, body); it.err != nil {
 		it.clear()
 		return true
 	}
 	off += n
-	if it.Receipts, n, it.err = newSnappyReader(it.e.s, TypeCompressedReceipts, off); it.err != nil {
+	if it.Receipts, n, it.err = snappyReader(it.e.s, TypeCompressedReceipts, off, receipts); it.err != nil {
 		it.clear()
 		return true
 	}
