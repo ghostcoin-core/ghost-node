@@ -217,8 +217,38 @@ func ReadNoteBucketPage(h *History, kind Kind, treeIndex uint64, bits uint32, pr
 	}
 
 	out.Entries = make([]BucketEntry, 0, len(positions))
+	var reader *rawdb.GhostTreeLeafRange
+	var next uint64
+	if denseBucket(positions) {
+		reader, err = rawdb.OpenGhostTreeLeafRange(h.db, uint8(kind), treeIndex, positions[0])
+		if err != nil {
+			return nil, err
+		}
+		if reader != nil {
+			next = uint64(positions[0])
+			defer reader.Release()
+		}
+	}
 	for _, pos := range positions {
-		rec, err := h.mustRead(slot{kind, treeIndex, pos})
+		var enc []byte
+		if reader != nil {
+			enc, err = nextBucketLeaf(reader, next, pos)
+			if err != nil {
+				return nil, err
+			}
+			if enc == nil {
+				reader.Release()
+				reader = nil
+			} else {
+				next = uint64(pos) + 1
+			}
+		}
+		var rec stored
+		if enc == nil {
+			rec, err = h.mustRead(slot{kind, treeIndex, pos})
+		} else {
+			rec, err = storedValue(enc)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -228,6 +258,31 @@ func ReadNoteBucketPage(h *History, kind Kind, treeIndex uint64, bits uint32, pr
 		out.Entries = append(out.Entries, BucketEntry{Position: pos, PageEntry: PageEntry{Leaf: rec.leaf, Note: rec.note, Salt: rec.salt}})
 	}
 	return out, nil
+}
+
+// denseBucket permits an ordered scan over sorted positions only for
+// bounded runs with at least one requested leaf per four keys on average.
+func denseBucket(positions []uint32) bool {
+	if len(positions) < minLeafScan {
+		return false
+	}
+	span := uint64(positions[len(positions)-1]) + 1 - uint64(positions[0])
+	return span <= 2*MaxBucketEntries && span <= 4*uint64(len(positions))
+}
+
+// nextBucketLeaf skips intervening leaves. A failed skip or a duplicate
+// position requests point reads starting at pos. Only the requested
+// position's read error belongs to this bucket.
+func nextBucketLeaf(reader *rawdb.GhostTreeLeafRange, next uint64, pos uint32) ([]byte, error) {
+	for ; next < uint64(pos); next++ {
+		if data, err := reader.Next(uint32(next)); err != nil || data == nil {
+			return nil, nil
+		}
+	}
+	if next != uint64(pos) {
+		return nil, nil
+	}
+	return reader.Next(pos)
 }
 
 // tagged checks that the history covers the canonical anchor at number and
