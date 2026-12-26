@@ -105,7 +105,7 @@ func NewRestoreTail(h *History, anchor common.Hash, ends [4]RestoreEnd) (*Restor
 			s.restoreAppend(h.p, k, e.Leaf)
 		}
 		want := HeaderRoot(header, k)
-		if want == nil || s.restoreRoot(h.p, k) != *want {
+		if want == nil || s.frontierRoot(h.p, k) != *want {
 			return nil, fmt.Errorf("%w: %v snapshot at block %d", ErrRootMismatch, k, n)
 		}
 	}
@@ -132,22 +132,6 @@ func (s *treeState) restoreAppend(p Params, kind Kind, leaf common.Hash) (page c
 		s.finalRoot = cur
 	}
 	return page
-}
-
-func (s *treeState) restoreRoot(p Params, k Kind) common.Hash {
-	if s.count == p.capacity() {
-		return s.finalRoot
-	}
-	z := p.zeros(k)
-	cur := z[0]
-	for l := 0; l < p.Depth; l++ {
-		if s.count>>l&1 != 0 {
-			cur = node(k, l, s.frontier[l], cur)
-		} else {
-			cur = node(k, l, cur, z[l])
-		}
-	}
-	return cur
 }
 
 // CheckBlock confirms that a previously verified block is still
@@ -235,7 +219,7 @@ func (t *RestoreTail) Next(hash common.Hash) ([4][]RestoreEntry, error) {
 		}
 		if k.valid() {
 			want := HeaderRoot(header, k)
-			if want == nil || s.restoreRoot(h.p, k) != *want {
+			if want == nil || s.frontierRoot(h.p, k) != *want {
 				return empty, fmt.Errorf("%w: %v tree %d at block %d", ErrRootMismatch, k, s.index, n)
 			}
 		}

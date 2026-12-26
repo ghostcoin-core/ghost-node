@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -461,19 +462,28 @@ func root(p Params, st StateDB, kind Kind) (common.Hash, error) {
 	if err != nil {
 		return common.Hash{}, err
 	}
+	return s.frontierRoot(p, kind), nil
+}
+
+// frontierRoot folds a validated frontier for both block processing
+// and restore. With a clear bit, combining two empty subtrees gives
+// the precomputed empty subtree at the next level. Skip the initial
+// run of clear bits, including every level when count is zero.
+func (s *treeState) frontierRoot(p Params, kind Kind) common.Hash {
 	if s.count == p.capacity() {
-		return s.finalRoot, nil
+		return s.finalRoot
 	}
 	z := p.zeros(kind)
-	cur := z[0]
-	for l := 0; l < p.Depth; l++ {
+	start := min(p.Depth, bits.TrailingZeros64(s.count))
+	cur := z[start]
+	for l := start; l < p.Depth; l++ {
 		if s.count>>l&1 == 1 {
 			cur = node(kind, l, s.frontier[l], cur)
 		} else {
 			cur = node(kind, l, cur, z[l])
 		}
 	}
-	return cur, nil
+	return cur
 }
 
 // HeaderRoot returns the header's root field of a kind, nil if it is unset

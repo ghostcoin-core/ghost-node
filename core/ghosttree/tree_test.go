@@ -136,11 +136,15 @@ func TestEmptyTreeRoots(t *testing.T) {
 	}
 	st := newState(t)
 	for kind, w := range want {
-		if got := EmptyRoot(kind); got != w {
-			t.Errorf("%v: empty root %x, want %x", kind, got, w)
-		}
 		if got := naiveRoot(kind, 32, nil); got != w {
 			t.Errorf("%v: naive empty root %x, want %x", kind, got, w)
+		}
+		// The spec vector is depth 32 even in the reduced test build.
+		if Release.Depth != 32 {
+			w = naiveRoot(kind, Release.Depth, nil)
+		}
+		if got := EmptyRoot(kind); got != w {
+			t.Errorf("%v: empty root %x, want %x", kind, got, w)
 		}
 		got, err := Root(st, kind)
 		if err != nil || got != w {
@@ -181,11 +185,14 @@ func TestTreeRootVectors(t *testing.T) {
 			}
 		}
 		want := common.HexToHash(v.root)
-		if got, err := Root(st, v.kind); err != nil || got != want {
-			t.Errorf("%s: root %x (%v), want %x", v.name, got, err, want)
-		}
 		if got := naiveRoot(v.kind, 32, leaves); got != want {
 			t.Errorf("%s: naive root %x, want %x", v.name, got, want)
+		}
+		if Release.Depth != 32 {
+			want = naiveRoot(v.kind, Release.Depth, leaves)
+		}
+		if got, err := Root(st, v.kind); err != nil || got != want {
+			t.Errorf("%s: root %x (%v), want %x", v.name, got, err, want)
 		}
 		other := Data
 		if v.kind == Data {
@@ -238,7 +245,7 @@ func TestAppendMatchesNaiveRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 		leaves = append(leaves, leaf)
-		if got, want := mustRoot(t, Release, st, Coin), naiveRoot(Coin, 32, leaves); got != want {
+		if got, want := mustRoot(t, Release, st, Coin), naiveRoot(Coin, Release.Depth, leaves); got != want {
 			t.Fatalf("release depth, %d leaves: root %x, want %x", n+1, got, want)
 		}
 	}
