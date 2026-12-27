@@ -7,9 +7,22 @@ reward to the node's mining address.
 
 ## Starting the node
 
+Run the [verified source build](source.md) from the repository root.
+This example starts the **public test network** in a new directory. It
+connects to peers. Test coins have no value. Mainnet has no launch date.
+For an isolated rehearsal, use the [two-node example](internal-network.md)
+with the same verified executable.
+
+Set `TEST_ADDRESS` to a public test payout address. Keep private keys out
+of this command.
+
 ```sh
-geth --mine --miner.threads=-1 --miner.etherbase=0xYOUR_ADDRESS \
-     --http --http.addr 127.0.0.1 --http.api eth
+set -eu
+testdir=$(mktemp -d)
+printf 'Test network directory %s\n' "$testdir"
+./build/bin/geth --datadir "$testdir" --mine --miner.threads=-1 \
+    --miner.etherbase="${TEST_ADDRESS:?set a public test address}" \
+    --http --http.addr 127.0.0.1 --http.api eth
 ```
 
 - `--mine` makes the node build blocks to be sealed.
@@ -32,9 +45,10 @@ No parameters. Returns four hex strings:
 | 2 | target | 32 bytes: the largest hash that seals the block |
 | 3 | number | the height of the block |
 
-It fails with "no mining work available yet" until the node has built its
-first block. The work changes when the head moves and when the node rebuilds
-the block with new transactions, so poll it often (every second or two).
+The node returns "no mining work available yet" until its first job is
+ready. On the public test network it waits for a peer and for sync to
+finish. Work changes when the head moves or the node rebuilds the block
+with new transactions. Poll every second or two.
 
 ### `eth_submitWork`
 
