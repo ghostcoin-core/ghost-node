@@ -281,18 +281,14 @@ type worker struct {
 	// External functions
 	isLocalBlock func(header *types.Header) bool // Function used to determine whether the specified block is mined by local miner.
 
-	// peerCount reports the node's connected peers. On the public test
-	// network the worker seals no block while it reports zero, so a node
-	// that reached nobody does not mine a fork of its own. Unset, the worker
-	// seals as it always has.
+	// peerCount counts completed chain handshakes. A public node with
+	// no compatible peers should not start a fork of its own.
 	peerCount    atomic.Pointer[func() int]
 	heldForPeers atomic.Bool // Whether the last work was held back for want of a peer or a sync.
 	peerWaitLog  time.Time   // When the worker last logged that it waits for peers or a sync.
 
-	// syncPending reports whether a peer is ahead of a node that has yet to
-	// finish its snap sync. On the public test network the worker seals no
-	// block while it reports true, so a joining node mines no fork of its
-	// own before the sync starts. Unset, it never holds.
+	// syncPending reports whether a peer is ahead during initial snap
+	// sync. Mainnet waits for both status sources before handing out work.
 	syncPending atomic.Pointer[func() bool]
 
 	// Test hooks
@@ -485,32 +481,26 @@ func (w *worker) setSyncPending(pending func() bool) {
 	w.syncPending.Store(&pending)
 }
 
-// onTestNet reports whether the worker's chain is the public test network.
-func (w *worker) onTestNet() bool {
+// requiresStatus applies each mining hold to mainnet even if the status
+// source is missing. Standalone test workers retain their previous behaviour.
+func (w *worker) requiresStatus(haveSource bool) bool {
 	id := w.chainConfig.GetChainID()
-	return id != nil && id.IsUint64() && id.Uint64() == ghost.TestNetChainID
+	if id == nil || !id.IsUint64() {
+		return false
+	}
+	return id.Uint64() == ghost.MainNetChainID || (haveSource && id.Uint64() == ghost.TestNetChainID)
 }
 
-// waitingForPeers reports whether the worker must hold off sealing because it
-// runs on the public test network with no peers. Developer mode, the internal
-// network and any other chain are never held.
+// waitingForPeers holds new work until a compatible peer connects.
 func (w *worker) waitingForPeers() bool {
 	count := w.peerCount.Load()
-	if count == nil || !w.onTestNet() {
-		return false
-	}
-	return (*count)() == 0
+	return w.requiresStatus(count != nil) && (count == nil || (*count)() <= 0)
 }
 
-// waitingForSync reports whether the worker must hold off sealing because it
-// runs on the public test network, has yet to finish its snap sync and a
-// peer is ahead.
+// waitingForSync holds new work while a peer is ahead during snap sync.
 func (w *worker) waitingForSync() bool {
 	pending := w.syncPending.Load()
-	if pending == nil || !w.onTestNet() {
-		return false
-	}
-	return (*pending)()
+	return w.requiresStatus(pending != nil) && (pending == nil || (*pending)())
 }
 
 // heldBack reports whether the worker must hold off sealing, for want of a
@@ -1559,14 +1549,16 @@ func (w *worker) commitWork(interrupt *atomic.Int32, noempty bool, timestamp int
 	}
 	start := time.Now()
 
-	// On the public test network a node with no peers builds its pending
+	// On a public network a node with no peers builds its pending
 	// block but seals nothing until a peer connects.
 	noPeers := w.isRunning() && w.waitingForPeers()
 	held := noPeers || (w.isRunning() && w.waitingForSync())
 	w.heldForPeers.Store(held)
 	if held && time.Since(w.peerWaitLog) >= time.Minute {
 		if noPeers {
-			log.Warn("Not mining: waiting for a peer on the public test network")
+			log.Warn("Not mining: waiting for a peer on this chain")
+		} else if w.syncPending.Load() == nil {
+			log.Warn("Not mining: waiting for sync status")
 		} else {
 			log.Warn("Not mining: a peer is ahead and snap sync has not finished")
 		}

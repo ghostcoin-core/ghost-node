@@ -46,9 +46,19 @@ No parameters. Returns four hex strings:
 | 3 | number | the height of the block |
 
 The node returns "no mining work available yet" until its first job is
-ready. On the public test network it waits for a peer and for sync to
-finish. Work changes when the head moves or the node rebuilds the block
-with new transactions. Poll every second or two.
+ready. On the public test network and on a future mainnet, the node waits
+for a peer on the same chain. It also holds new jobs while a peer is ahead
+during initial snap sync. Mainnet requires both peer and sync status.
+Once the node is ready it resumes automatically.
+
+If the last peer leaves, `eth_getWork` can still return the previous job.
+A miner can also have work in progress. Monitor connectivity and pause
+external miners during a disconnect. A single peer does not establish that
+the node sees the entire network. These checks affect local mining only.
+Block validation is unchanged.
+
+Work changes when the head moves or the node rebuilds the block with new
+transactions. Poll every second or two.
 
 ### `eth_submitWork`
 

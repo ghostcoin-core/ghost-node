@@ -22,20 +22,16 @@ import (
 	"time"
 )
 
-// publicTestNetChainID is the chain ID of the public test network, the one
-// network whose miner waits for a peer. Should it ever drift from the chain's
-// own, the worker would seal with no peers and the test below would fail.
-const publicTestNetChainID = 6_777_972
-
-// TestMinerResumesAfterPeersReturn checks that a node on the public test
-// network that loses its last peer and gets one back starts sealing again on
-// its own, with nothing but the returning peer to wake it: every time the
-// connection drops and comes back, and also when the last peer leaves while
-// the worker is building a block, after it checked for peers.
+// TestMinerResumesAfterPeersReturn checks that the returning peer alone
+// restarts sealing, even when the last one left during assembly.
 func TestMinerResumesAfterPeersReturn(t *testing.T) {
+	checkPublicMiners(t, checkReconnect)
+}
+
+func checkReconnect(t *testing.T, id uint64) {
 	var peers atomic.Int32
 	peers.Store(1)
-	w, tasks := startPeerGatedWorker(t, publicTestNetChainID, &peers, true)
+	w, tasks := startPeerGatedWorker(t, id, &peers, true)
 
 	// While leaving is set, the next look at the peer count still sees the
 	// leaving peer, and every later one sees the count in peers.
