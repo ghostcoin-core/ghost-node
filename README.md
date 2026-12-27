@@ -1,10 +1,9 @@
 # Ghost node
 
-This is the node for [Ghost](https://github.com/ghostcoin-core/ghost): our own
-maintained fork of the proof-of-work Go Ethereum client, taken from
+This is the node for [Ghost](https://github.com/ghostcoin-core/ghost), a
+proof-of-work chain using RandomX. The node is based on
 [Core-Geth](https://github.com/etclabscore/core-geth) with its full history.
-The plan is to replace its mining algorithm with RandomX and add Ghost's own
-consensus parts on top. The reasons are in the Ghost repository's
+The reasons are in the Ghost repository's
 [base client decision](https://github.com/ghostcoin-core/ghost/blob/main/docs/decisions/0001-base-client.md).
 
 **This project is experimental.** Nothing here has been audited by an outside
@@ -28,14 +27,11 @@ come.
 
 ## Running a node
 
-Start with an independently verified installer. The node has two
-properties that simplify installation.
-
-- each release is one self-contained executable per platform, built
-  reproducibly (on Linux it is statically linked);
-- a network's genesis and seed nodes are built in, so `geth` with no flags and
-  no config file runs a Ghost node, with sensible defaults for everything
-  else.
+**Ghost is distributed as source.** [Verify a specific revision and build
+your node](docs/source.md) on Linux or macOS. Keep the version you trust.
+The standalone node needs no installer, dashboard, hosting account or
+update service. There is no official mainnet installer. Do not run an old
+download or pipe a website into a shell.
 
 Until Ghost launches, the network built in is the **public test network**:
 `geth` with no flags on an empty data directory writes its genesis, finds its
@@ -50,7 +46,13 @@ For development, use developer mode (`geth --dev`), or run the two-node
 private internal test network with one command, `scripts/internal-net.sh`
 (see [docs/internal-network.md](docs/internal-network.md)).
 
-### Verify before running
+### Deferred installer instructions
+
+The remaining installer and dashboard notes apply only to existing
+installations and future separately approved binary releases. Skip to
+[building](#building) for a standalone node.
+
+#### Verify before running
 
 On Linux or macOS (amd64 or arm64), follow the
 [first installation and migration instructions](docs/emergency-release.md#first-installation-and-migration)

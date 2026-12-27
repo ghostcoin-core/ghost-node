@@ -255,6 +255,59 @@ jobs:
             geth-${{ matrix.target }}.sha256
             ghost-dash-${{ matrix.target }}.sha256
 
+  # Only the protected push can sign a source record. This fresh job does
+  # not run project code, download executables or enter a release environment.
+  source-record:
+    name: source record
+    needs: [typecheck, build, unit, fixtures, reproducible]
+    if: github.repository == 'ghostcoin-core/ghost-node' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: hash-*
+          path: ${{ runner.temp }}/hashes
+      - name: Bind the source archive and supported rebuilds to the tested revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git -c tar.umask=0022 archive --format=tar "$GITHUB_SHA" > "$RUNNER_TEMP/ghost-node.tar"
+          cd "$RUNNER_TEMP"
+          sha256sum ghost-node.tar > SOURCE.sha256
+          for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+            file="hashes/hash-$target/geth-$target.sha256"
+            [[ -f "$file" && ! -L "$file" ]]
+            IFS= read -r digest < "$file"
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s\n' "$digest" | cmp - "$file"
+            if [ "$target" = linux-amd64 ]; then
+              cmp "$file" hashes/hash-build/geth-linux-amd64-build.sha256
+            fi
+            printf '%s  geth-%s\n' "$digest" "$target" >> SOURCE.sha256
+          done
+      - name: Attest source and rebuild hashes
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/SOURCE.sha256
+      - name: Show public source verification data
+        run: |
+          {
+            printf '### Source verification for %s\n\n' "$GITHUB_SHA"
+            echo 'Compare the matching hash with your own build. This record does not activate any network or authorize an installer.'
+            echo
+            sed 's/^/    /' "$RUNNER_TEMP/SOURCE.sha256"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   reproducible:
     name: reproducible
     needs: [build, reproducible-target]
