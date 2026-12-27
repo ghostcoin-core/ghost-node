@@ -82,7 +82,8 @@ func spendSend(t *testing.T, via *internalNode, key *mldsa44.PrivateKey, data *t
 }
 
 // spendMined waits until every node has the transaction in the same block
-// with a successful receipt, and returns the first node's receipt.
+// with a successful receipt and has advanced its head through that block.
+// It returns the first node's receipt.
 func spendMined(t *testing.T, nodes []*internalNode, hash common.Hash) *spendReceipt {
 	t.Helper()
 	receipts := make([]*spendReceipt, len(nodes))
@@ -99,7 +100,10 @@ func spendMined(t *testing.T, nodes []*internalNode, hash common.Hash) *spendRec
 			if uint64(receipts[i].Status) != types.ReceiptStatusSuccessful {
 				return false, fmt.Errorf("transaction %x failed", hash)
 			}
-			return true, nil
+			// writeHeadBlock commits the transaction index before advancing
+			// the in-memory head used by latest balance and nonce queries.
+			head, err := n.eth.BlockNumber(context.Background())
+			return head >= uint64(receipts[i].BlockNumber), err
 		})
 		if receipts[i].BlockHash != receipts[0].BlockHash {
 			t.Fatalf("transaction %x is in block %x on the %s and %x on the %s", hash, receipts[0].BlockHash, nodes[0].name, receipts[i].BlockHash, n.name)

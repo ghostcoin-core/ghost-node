@@ -309,26 +309,7 @@ func TestInternalNetTransfers(t *testing.T) {
 	}
 	mined := func(hash common.Hash) {
 		t.Helper()
-		var blocks [2]common.Hash
-		for i, n := range []*internalNode{miner, peer} {
-			waitFor(t, 5*time.Minute, fmt.Sprintf("the %s to have transaction %x mined", n.name, hash), func() (bool, error) {
-				var receipt *struct {
-					Status    hexutil.Uint64 `json:"status"`
-					BlockHash common.Hash    `json:"blockHash"`
-				}
-				if err := n.rpc.Call(&receipt, "eth_getTransactionReceipt", hash); err != nil || receipt == nil {
-					return false, err
-				}
-				if uint64(receipt.Status) != types.ReceiptStatusSuccessful {
-					return false, fmt.Errorf("transaction %x failed", hash)
-				}
-				blocks[i] = receipt.BlockHash
-				return true, nil
-			})
-		}
-		if blocks[0] != blocks[1] {
-			t.Fatalf("transaction %x is in block %x on the miner and %x on the peer", hash, blocks[0], blocks[1])
-		}
+		spendMined(t, []*internalNode{miner, peer}, hash)
 	}
 
 	// A transfer of one ether with a tip, given to the peer, which passes it
