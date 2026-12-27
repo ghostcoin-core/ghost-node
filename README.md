@@ -24,6 +24,7 @@ come.
 - What is removed and turned off: [docs/removed-and-turned-off.md](docs/removed-and-turned-off.md)
 - The public test network: [docs/public-testnet.md](docs/public-testnet.md)
 - The internal test network: [docs/internal-network.md](docs/internal-network.md)
+- [Mainnet startup and outstanding launch checks](docs/launch-readiness-evidence.md#3-genesis-derived-independently-by-two-operators). No launch time is set.
 
 ## Running a node
 

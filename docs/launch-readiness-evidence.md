@@ -75,9 +75,9 @@ these spend value that a commit first removed from public balances.
 
 **Limits.**
 
-- The test runs on the internal network's genesis, not a launch genesis: no
-  launch genesis is built in yet. The zero-balance check against the frozen
-  release's genesis is open (item 3 derives that genesis).
+- The test runs on the internal network. The historical startup exercise
+  checks an empty allocation. Repeat the balance check against the actual
+  launch genesis when it can be derived (item 3).
 - The test installs the stub reveal verifier, so it runs in a test build,
   not a `ghostrelease` build. The rules it checks are the same in both; only
   the proof check differs.
@@ -161,9 +161,62 @@ linked (`build/ci-gate.sh`, "Release builds have no checkpoint override").
 **Open.** It needs the frozen software's Bitcoin-block rule run by two
 operators who do not share a machine or a build, each recording the Bitcoin
 block used, the software's commit and checksum, and the hash and SHA-256 of
-the genesis they derived. This repository holds no launch genesis yet
-([removed-and-turned-off.md](removed-and-turned-off.md), "Left for later
-phases").
+the genesis they derived. No launch time is set. There is no launch
+genesis yet.
+
+### Rehearse the first block
+
+The [node](../eth/ethconfig/mainnet.go) and the comparison command use
+[the same rule](../internal/ghostgenesis). Check the rule against the
+separate [reference implementation](https://github.com/ghostcoin-core/ghost/blob/main/scripts/derive_genesis.py)
+from a reviewed source revision. The example uses Bitcoin blocks 971712
+through 971731. Once built, the command only reads the local header file.
+
+```bash
+set -euo pipefail
+work=$(mktemp -d)
+xxd -r -p cmd/ghost-genesis/testdata/historical.headers.hex > "$work/headers"
+go run ./cmd/ghost-genesis derive -tl 1792160678 -headers "$work/headers" > "$work/result"
+grep -Fx 'bitcoin-height 971726' "$work/result"
+grep -Fx 'confirmations 6' "$work/result"
+grep -Fx 'genesis-hash d5f2a2f5974b3517c16a6a0a4fb2f95ecf9af0b00c996cc604b572f59969e3a0' "$work/result"
+awk '$1 == "genesis-block" {print $2}' "$work/result" | cmp - cmd/ghost-genesis/testdata/historical.genesis.hex
+```
+
+The example time has **no launch significance**. The command's `-tl`
+argument is for comparison only. The node takes its launch time from
+[the frozen source](../params/ghost/mainnet.go). Zero disables mainnet,
+including in a release build. A network ID, a JSON genesis file and
+developer mode cannot enable it. The draft peer and chain ID is 6777973.
+Check it again before the freeze.
+
+### When a launch has been announced and frozen
+
+1. Confirm the notice, frozen revision and [source record](source.md).
+   Check that the selected release builds on independent machines.
+2. Each operator uses their own fully validating Bitcoin mainnet node.
+   Export raw 80-byte headers in order from checkpoint height 971712
+   through at least the fifth successor of the first block whose median
+   time past reaches the announced time. Use the chain with most work.
+   A local file cannot establish what the rest of Bitcoin sees.
+3. Compare both implementations and both operators' results, including
+   the selected Bitcoin hash and height, Ghost block hash and exact
+   encoded block bytes. If the file lacks six confirmations, wait and
+   obtain a fresh snapshot. Stop on any disagreement. Apply the
+   [reorganization rule](https://github.com/ghostcoin-core/ghost/blob/main/docs/spec/06-consensus-and-emission.md#84-bitcoin-reorganisations)
+   if the selected block changes.
+4. Keep the agreed header snapshot. Every start requires
+   `--ghost.mainnet <snapshot>` and a dedicated `--datadir <directory>`.
+   Use the verified executable and independently confirmed peers via
+   `--bootnodes`. Mainnet has no built-in test seeds. The snapshot
+   contains only public headers, no accounts or keys. Archive it with
+   the frozen source and the launch records. A later chain cannot
+   silently replace the genesis in an existing data directory.
+
+The release tests check the unscheduled state, five-confirmation refusal,
+manual genesis refusal, the exact profile, the normal verifying RandomX
+engine and a disk reopen. `TestMainNetHistoricalStartup` exercises the
+historical data inside the test process only.
 
 ## 4. Solo mining through getWork
 
@@ -235,9 +288,18 @@ published app, download page and signature or notarisation.
 
 ## 6. The outline's pre-launch list
 
-**Open.** Each entry of the outline's pre-launch list needs its own line
-here with the evidence that it is done. Items 1 to 5 of this record cover
-part of it; the rest has not been checked yet.
+**Open.** A historical rehearsal or a successful CI run cannot set the date.
+
+| Condition | Evidence still needed |
+|---|---|
+| Open source and mining software | Final source revision, build record, independent mirror and reproductions (item 5) |
+| Experimental status | Keep the warning in the launch notice. Existing public test coins have no value and cannot migrate |
+| Source-only distribution | Verify a fresh build and a solo mining run on the frozen source. Installer and app delivery are deferred |
+| Solo mining | Record the external miner and result (item 4) |
+| No special balances | Verify zero allocation, empty state and issuance on the frozen source (items 1 and 3) |
+| Open participation | Confirm reachable peers, participating miners and measured launch hash rate. Recalculate the initial difficulty using section 4.5 of the consensus specification |
+| Equal start | Independent records of the selected Bitcoin block and derived genesis (item 3). No founder allocation or privileged start |
+| Notice and freeze | Public records with dates, source IDs and checksums (item 7) |
 
 ## 7. Release timing
 
