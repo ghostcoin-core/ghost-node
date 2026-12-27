@@ -101,11 +101,23 @@ asks; the installer waits until you have. If a public step fails, the node
 stays installed and running, and running the line again is safe. Updates keep
 a public node public. `--public` is not available on macOS for now.
 
-Updates are on by default: `~/.ghost-node/update`, the same script run with
-`--update`, runs daily (a systemd user timer, or a launchd agent) and installs
-a newer signed release after the same checks, keeping the config and the
-mining address; a refused update changes nothing. Set `GHOST_NO_UPDATE=1` for
-the install to leave the timer out.
+#### Choosing when to upgrade
+
+A normal install starts the node at login without scheduling software
+updates. Review the release notes and run `~/.ghost-node/update` or choose
+**Install latest update** in the dashboard to install the latest signed
+release. To select a specific release, verify its installer as described
+above. The signature and downgrade checks apply either way. An update
+keeps your configuration and mining address.
+
+For optional daily updates, run `GHOST_AUTO_UPDATE=1 sh ./checked.sh` at
+installation. This enables a systemd user timer on Linux or a launchd agent
+on macOS. Reinstalling without that setting removes the schedule.
+`GHOST_NO_UPDATE=1` always takes precedence. A one-time update leaves
+your schedule alone. See [migration](docs/emergency-release.md#first-installation-and-migration)
+if you used the older installer.
+
+#### Monitoring your node
 
 The node comes with the **Ghost Node Dashboard** (`ghost-dash`, from the
 ghost-node-dashboard repository), which shows the node, its mining and its
@@ -161,12 +173,9 @@ user's Run key that starts it at every login. It prints the mining address and
 how to check on the node. On any doubt about a download, a hash, the signature
 or the archive it stops with nothing installed and says why.
 
-Updates are on by default: a second Run key value runs
-`ghost-setup.exe --update --daily` at login, which checks at most once a day
-and installs a newer signed release after the same checks, keeping the
-previous `geth.exe` until the node has restarted on the new one; a refused
-update changes nothing. Set `GHOST_NO_UPDATE=1` for the install to leave it
-out.
+The Windows installer remains disabled. Its setup code also defaults to
+manual updates. Only an explicit `GHOST_AUTO_UPDATE=1` at installation
+schedules a daily check at login. `GHOST_NO_UPDATE=1` overrides it.
 
 A release that ships the node dashboard, `ghost-dash.exe`, gets it installed
 beside `geth.exe` from the same signed archive, with a key of its own,

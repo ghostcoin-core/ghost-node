@@ -48,7 +48,8 @@
 // existing daily login entry follows it. The previous geth.exe stays until
 // the new one has started. Each install or update rewrites only the
 // config's HTTPCors line when it is not the current list of web app origins,
-// and the node restarts with it. GHOST_NO_UPDATE=1 at install time leaves the update out.
+// and the node restarts with it. Only GHOST_AUTO_UPDATE=1 at install time
+// schedules daily updates. GHOST_NO_UPDATE=1 overrides that request.
 //
 // GHOST_RELEASE_URL sets where the release is downloaded from, over https
 // only, and GHOST_INSTALL_CA_FILE names a certificate file to trust for that
