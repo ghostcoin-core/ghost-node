@@ -26,6 +26,7 @@ any error. Set `REV` to the commit you verified before starting.
 set -euo pipefail
 [[ ${REV:?supply the full commit} =~ ^[0-9a-f]{40}$ ]]
 repo=ghostcoin-core/ghost-node
+test ! -e ghost-node
 git init -q --template= ghost-node
 git -C ghost-node fetch --no-tags --depth=1 --no-recurse-submodules \
   "https://github.com/$repo.git" "$REV"
@@ -84,7 +85,14 @@ printf 'Verified %s on %s-%s at %s\n' "$actual" "$os" "$arch" "$REV"
 ```
 
 Compare results with an independent operator using the same target and
-toolchain. Stop on disagreement. Use [the internal test network](internal-network.md)
-to test the resulting node locally. Repeat the verification for every
-upgrade. A matching record grants no access to signing devices, starts no
-node and does not authorize a change to [launch conditions](launch-readiness-evidence.md).
+toolchain. Stop on disagreement. To exercise the verified executable on
+the [internal test network](internal-network.md), skip the development
+build step. Running `make geth` would replace your verified file.
+
+```sh
+(cd ghost-node && GETH="$PWD/build/bin/geth" bash scripts/internal-net.sh 100)
+```
+
+Repeat verification for every upgrade. A matching record grants no access
+to signing devices, starts no node and does not authorize a change to
+[launch conditions](launch-readiness-evidence.md).
