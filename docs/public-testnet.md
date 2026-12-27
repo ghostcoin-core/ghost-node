@@ -154,17 +154,16 @@ On the public test network a node with no peers does not mine. Alone it
 would build a fork of its own that no other node follows, and its blocks and
 rewards would count for nothing. `--mine` still starts the miner, which keeps
 its pending block current, but it hands no block to the sealer while the node
-has zero peers. It logs `Not mining: waiting for a peer on the public test
-network`, at most once a minute, and starts sealing within a recommit interval
+has zero peers. It logs `Not mining: waiting for a peer on this
+chain`, at most once a minute, and starts sealing within a recommit interval
 of the first peer connecting. When the last peer leaves, the miner stops
 handing out new work. A block already being sealed may still be found.
 
-The gate checks only the chain ID and the peer count: the consensus rules are
-unchanged. Developer mode, the internal network (6777971) and any other chain
-mine with no peers as before. The peers counted are those the p2p server
-connected that completed the eth handshake on this chain, which
-`eth/backend.go` passes to the miner; `miner/peergate_test.go` checks the
-gate.
+Mainnet applies the same check. The consensus rules are unchanged.
+Developer mode and the internal network (6777971) can still mine without
+peers. Only peers that completed the eth handshake on this chain count.
+[`eth/backend.go`](../eth/backend.go) passes the count to the miner.
+[`miner/peergate_test.go`](../miner/peergate_test.go) checks both networks.
 
 ## Mining and snap sync
 

@@ -48,6 +48,7 @@ func startPeerGatedWorker(t *testing.T, chainID uint64, peers *atomic.Int32, hoo
 	w.setEtherbase(common.HexToAddress("0xc0ffee"))
 	if hook {
 		w.setPeerCount(func() int { return int(peers.Load()) })
+		w.setSyncPending(func() bool { return false })
 	}
 	tasks := make(chan *task, 64)
 	w.newTaskHook = func(task *task) {
@@ -61,22 +62,63 @@ func startPeerGatedWorker(t *testing.T, chainID uint64, peers *atomic.Int32, hoo
 	return w, tasks
 }
 
-// TestMinerWaitsForPeersOnPublicTestNet checks that a mining node on the
-// public test network seals nothing while it has no peers, keeps its pending
-// block current meanwhile, starts sealing once a peer connects and stops
-// again when the last one leaves; and that the internal network, developer
-// mode and a worker with no peer source mine with no peers as before.
+// TestMainNetMiningStatus checks the launch profile itself, including
+// startup before both peer and sync information are available.
+func TestMainNetMiningStatus(t *testing.T) {
+	w := &worker{chainConfig: ghost.MainNetConfig()}
+	if !w.waitingForPeers() || !w.waitingForSync() {
+		t.Fatal("mainnet needs both status sources")
+	}
+	w.setPeerCount(func() int { return 1 })
+	if !w.heldBack() {
+		t.Fatal("no sync status")
+	}
+	w.setSyncPending(func() bool { return false })
+	if w.heldBack() {
+		t.Fatal("ready peer did not release the hold")
+	}
+	w.setPeerCount(nil)
+	if !w.heldBack() {
+		t.Fatal("no peer count")
+	}
+	w.setPeerCount(func() int { return 0 })
+	if !w.heldBack() {
+		t.Fatal("no compatible peer")
+	}
+	w.setPeerCount(func() int { return 1 })
+	w.setSyncPending(func() bool { return true })
+	if !w.heldBack() {
+		t.Fatal("peer ahead during initial sync")
+	}
+	w.setSyncPending(nil)
+	if !w.heldBack() {
+		t.Fatal("lost sync status")
+	}
+}
+
+// Run the same worker lifecycle on both public networks.
+func checkPublicMiners(t *testing.T, check func(*testing.T, uint64)) {
+	t.Helper()
+	if ghost.TestNetChainID != 6_777_972 || ghost.MainNetChainID != 6_777_973 {
+		t.Fatal("review mining holds for changed public chain IDs")
+	}
+	t.Run("testnet", func(t *testing.T) { check(t, ghost.TestNetChainID) })
+	t.Run("mainnet", func(t *testing.T) { check(t, ghost.MainNetChainID) })
+}
+
+// TestMinerWaitsForPeersOnPublicTestNet also checks mainnet. Internal,
+// developer and standalone test workers keep their original behaviour.
 func TestMinerWaitsForPeersOnPublicTestNet(t *testing.T) {
-	t.Run("public test network", func(t *testing.T) {
+	checkPublicMiners(t, func(t *testing.T, id uint64) {
 		var peers atomic.Int32
-		w, tasks := startPeerGatedWorker(t, ghost.TestNetChainID, &peers, true)
+		w, tasks := startPeerGatedWorker(t, id, &peers, true)
 
 		// Neither the first work nor new work asked for may reach the sealer.
 		time.Sleep(500 * time.Millisecond)
 		w.start()
 		select {
 		case task := <-tasks:
-			t.Fatalf("sealed block %d on the public test network with no peers", task.block.NumberU64())
+			t.Fatalf("sealed block %d with no peers", task.block.NumberU64())
 		case <-time.After(2500 * time.Millisecond):
 		}
 		if !w.isRunning() {
@@ -133,17 +175,17 @@ func TestMinerWaitsForPeersOnPublicTestNet(t *testing.T) {
 	}
 }
 
-// TestMinerWaitsForSyncOnPublicTestNet checks that a mining node on the
-// public test network with peers seals nothing while a peer is ahead of a
+// TestMinerWaitsForSyncOnPublicTestNet checks that a public network
+// node with peers seals nothing while a peer is ahead of a
 // node that has yet to finish its snap sync, seals the work it held back
 // once that ends, and that the internal network mines regardless.
 func TestMinerWaitsForSyncOnPublicTestNet(t *testing.T) {
-	t.Run("public test network", func(t *testing.T) {
+	checkPublicMiners(t, func(t *testing.T, id uint64) {
 		var peers atomic.Int32
 		peers.Store(1)
 		var pending atomic.Bool
 		pending.Store(true)
-		w, tasks := startPeerGatedWorker(t, ghost.TestNetChainID, &peers, true)
+		w, tasks := startPeerGatedWorker(t, id, &peers, true)
 		w.setSyncPending(pending.Load)
 		for len(tasks) > 0 {
 			<-tasks
