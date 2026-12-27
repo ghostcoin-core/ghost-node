@@ -18,8 +18,8 @@ import (
 )
 
 var (
-	errMainNetUnscheduled = errors.New("Ghost mainnet is disabled in this revision: no launch time is frozen")
-	errMainNetBuild       = errors.New("Ghost mainnet requires a release build without checkpoint overrides")
+	errMainNetUnscheduled = fmt.Errorf("Ghost mainnet (chain ID %d) is disabled in this revision: no launch time is frozen", ghost.MainNetChainID)
+	errMainNetBuild       = fmt.Errorf("Ghost mainnet (chain ID %d) requires a release build without checkpoint overrides", ghost.MainNetChainID)
 )
 
 // SelectMainNet derives genesis from the operator's local, independently
