@@ -113,7 +113,9 @@ stage_typecheck() {
 	# With cgo: the package links core, whose EVMC bindings need it, and a
 	# release build of core links the proof verifier's library, built first.
 	go run build/ci.go ghostverifier
-	LIBRARY_PATH=build/cache/ghostverifier/release CGO_ENABLED=1 go test -tags ghostrelease -run '^TestReleaseHasNoCheckpointOverride$' ./eth/ethconfig
+	LIBRARY_PATH=build/cache/ghostverifier/release CGO_ENABLED=1 go test -tags ghostrelease \
+		-run '^Test(ReleaseHasNoCheckpointOverride$|ReleaseHasNoTestCheckpoint$|HistoricalGenesisCommand$|MainNet|GhostMainNet)' \
+		./eth/ethconfig ./cmd/geth ./cmd/utils ./cmd/ghost-genesis ./internal/ghostgenesis
 	echo "--- No proof-of-stake code in the node"
 	# The beacon wrapper is kept only for upstream tests and the evm test
 	# runner; the node itself must not link it.

@@ -175,6 +175,10 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := config.CheckMainNet(chainConfig, chainDb); err != nil {
+		chainDb.Close()
+		return nil, err
+	}
 	consensusID := ethconfig.ConsensusChainID(chainConfig, config.NetworkId)
 	if err := checkProofVerifier(consensusID); err != nil {
 		chainDb.Close()

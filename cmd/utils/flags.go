@@ -122,6 +122,11 @@ var (
 		Usage:    "Directory for the keystore (default = inside the datadir)",
 		Category: flags.AccountCategory,
 	}
+	GhostMainNetFlag = &cli.StringFlag{
+		Name:     "ghost.mainnet",
+		Usage:    "Use a local Bitcoin header file with the frozen Ghost launch rules (disabled before freeze)",
+		Category: flags.EthCategory,
+	}
 	NetworkIdFlag = &cli.Uint64Flag{
 		Name:     "networkid",
 		Usage:    "Explicitly set network id (integer)(For testnets: use --sepolia, --holesky instead)",
@@ -1031,13 +1036,16 @@ func setNodeUserIdent(ctx *cli.Context, cfg *node.Config) {
 //
 // 1. --bootnodes flag
 // 2. Config file
-// 3. The public test network's seed nodes
+// 3. No implicit peers for mainnet, otherwise the public test seeds
 func setBootstrapNodes(ctx *cli.Context, cfg *p2p.Config) {
 	switch {
 	case ctx.IsSet(BootnodesFlag.Name):
 		cfg.BootstrapNodes = mustParseBootnodes(SplitAndTrim(ctx.String(BootnodesFlag.Name)))
 	case cfg.BootstrapNodes != nil:
 		// Keep what the config file set.
+	case ctx.IsSet(GhostMainNetFlag.Name):
+		// Mainnet must never inherit the test network's seed list.
+		cfg.BootstrapNodes = nil
 	default:
 		cfg.BootstrapNodes = mustParseBootnodes(ghost.TestNetBootnodes)
 	}
@@ -2024,22 +2032,18 @@ func DialRPCWithHeaders(endpoint string, headers []string) (*rpc.Client, error) 
 	return rpc.DialOptions(context.Background(), endpoint, opts...)
 }
 
-// MakeGenesis returns the genesis given on the command line. No network is
-// built in, so outside developer mode this is always nil and the genesis is
-// read from the database.
-func MakeGenesis(ctx *cli.Context) *genesisT.Genesis {
+// MakeChain uses the same derived mainnet genesis and stored-chain checks
+// for offline imports and exports as for ordinary node startup. Other
+// networks keep reading genesis from the database.
+func MakeChain(ctx *cli.Context, stack *node.Node, config *ethconfig.Config, readonly bool) (*core.BlockChain, ethdb.Database) {
 	if ctx.Bool(DeveloperFlag.Name) || ctx.Bool(DeveloperPoWFlag.Name) {
 		Fatalf("Developer chains are ephemeral")
 	}
-	return nil
-}
-
-// MakeChain creates a chain manager from set command line flags.
-func MakeChain(ctx *cli.Context, stack *node.Node, readonly bool) (*core.BlockChain, ethdb.Database) {
-	var (
-		gspec   = MakeGenesis(ctx)
-		chainDb = MakeChainDatabase(ctx, stack, readonly)
-	)
+	var gspec *genesisT.Genesis
+	if ctx.IsSet(GhostMainNetFlag.Name) {
+		gspec = config.Genesis
+	}
+	chainDb := MakeChainDatabase(ctx, stack, readonly)
 	cliqueConfig, err := core.LoadCliqueConfig(chainDb, gspec)
 	if err != nil {
 		Fatalf("%v", err)
@@ -2053,6 +2057,9 @@ func MakeChain(ctx *cli.Context, stack *node.Node, readonly bool) (*core.BlockCh
 
 	chainConfig, err := core.LoadChainConfig(chainDb, gspec)
 	if err != nil {
+		Fatalf("%v", err)
+	}
+	if err := config.CheckMainNet(chainConfig, chainDb); err != nil {
 		Fatalf("%v", err)
 	}
 	chainID := ethconfig.ConsensusChainID(chainConfig, ctx.Uint64(NetworkIdFlag.Name))

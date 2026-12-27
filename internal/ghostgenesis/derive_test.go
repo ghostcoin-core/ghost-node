@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with go-ethereum. If not, see <http://www.gnu.org/licenses/>.
 
-package main
+package ghostgenesis
 
 import (
 	"bytes"
@@ -83,7 +83,7 @@ func requireGenesis(t *testing.T, name string, out output, want fixtureHeader, h
 	}
 	requirePinned(t, name+".genesis.hex", out["genesis-block"]+"\n")
 
-	golden, err := os.ReadFile(filepath.Join("testdata", name+".genesis.hex"))
+	golden, err := os.ReadFile(filepath.Join(fixtureDir, name+".genesis.hex"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ func TestDeriveGenesisRefusesBadHeaders(t *testing.T) {
 	}
 	// The usage is checked before anything is read.
 	var stdout, stderr bytes.Buffer
-	if err := run([]string{"derive", "-headers", "unused"}, &stdout, &stderr); !errors.Is(err, errUsage) {
+	if err := Run([]string{"derive", "-headers", "unused"}, &stdout, &stderr); !errors.Is(err, errUsage) {
 		t.Errorf("no T_L: error %v, want the usage", err)
 	}
 }
@@ -345,7 +345,7 @@ func TestDeriveGenesisRefusesBadHeaders(t *testing.T) {
 func TestGenesisDataMarkerRoot(t *testing.T) {
 	want := common.HexToHash("0ef484d17824d5fefb2533c70af81a3267af1169dd091395ad7607762aeee0a3")
 	for _, name := range []string{"normal", "reorg"} {
-		golden, err := os.ReadFile(filepath.Join("testdata", name+".genesis.hex"))
+		golden, err := os.ReadFile(filepath.Join(fixtureDir, name+".genesis.hex"))
 		if err != nil {
 			t.Fatal(err)
 		}

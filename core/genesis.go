@@ -549,8 +549,8 @@ func GenesisToBlock(g *genesisT.Genesis, db ethdb.Database) *types.Block {
 // The genesis state holds no tree state, so its state root stays that of the
 // allocation.
 //
-// The Ghost chains are the public test network, the internal test network
-// and developer mode, all Core-Geth configurations. Upstream test configurations share developer
+// The Ghost launch profile, both test networks and developer mode use
+// Core-Geth configurations. Upstream test configurations share developer
 // mode's chain ID 1337 as go-ethereum configurations and keep their genesis
 // unchanged, as does a genesis whose header cannot take the Ghost layout
 // (no base fee, or a withdrawals, blob or beacon root field).
@@ -562,7 +562,7 @@ func setGenesisTreeRoots(g *genesisT.Genesis, head *types.Header) {
 	if id == nil || !id.IsUint64() {
 		return
 	}
-	if n := id.Uint64(); n != ghost.InternalNetChainID && n != ghost.TestNetChainID && n != ghost.DeveloperChainID {
+	if n := id.Uint64(); n != ghost.InternalNetChainID && n != ghost.TestNetChainID && n != ghost.DeveloperChainID && n != ghost.MainNetChainID {
 		return
 	}
 	if head.BaseFee == nil || head.WithdrawalsHash != nil || head.BlobGasUsed != nil || head.ExcessBlobGas != nil || head.ParentBeaconRoot != nil {

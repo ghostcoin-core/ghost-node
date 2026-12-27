@@ -207,6 +207,9 @@ func initGenesis(ctx *cli.Context) error {
 	if err != nil {
 		utils.Fatalf("invalid genesis file: %v", err)
 	}
+	if ctx.IsSet(utils.GhostMainNetFlag.Name) || ghost.UsesMainNet(genesis.Config) {
+		utils.Fatalf("Ghost mainnet cannot be initialized from a genesis file, use --ghost.mainnet")
+	}
 	if genesis.Config != nil {
 		if err := ghost.CheckProfile(genesis.Config); err != nil {
 			utils.Fatalf("invalid genesis file: %v", err)
@@ -286,10 +289,10 @@ func importChain(ctx *cli.Context) error {
 	// Start system runtime metrics collection
 	go metrics.CollectProcessMetrics(3 * time.Second)
 
-	stack, _ := makeConfigNode(ctx)
+	stack, cfg := makeConfigNode(ctx)
 	defer stack.Close()
 
-	chain, db := utils.MakeChain(ctx, stack, false)
+	chain, db := utils.MakeChain(ctx, stack, &cfg.Eth, false)
 	defer db.Close()
 
 	// Start periodically gathering memory profiles
@@ -361,10 +364,10 @@ func exportChain(ctx *cli.Context) error {
 		utils.Fatalf("This command requires an argument.")
 	}
 
-	stack, _ := makeConfigNode(ctx)
+	stack, cfg := makeConfigNode(ctx)
 	defer stack.Close()
 
-	chain, db := utils.MakeChain(ctx, stack, true)
+	chain, db := utils.MakeChain(ctx, stack, &cfg.Eth, true)
 	defer db.Close()
 	start := time.Now()
 
@@ -399,10 +402,10 @@ func importHistory(ctx *cli.Context) error {
 		utils.Fatalf("usage: %s", ctx.Command.ArgsUsage)
 	}
 
-	stack, _ := makeConfigNode(ctx)
+	stack, cfg := makeConfigNode(ctx)
 	defer stack.Close()
 
-	chain, db := utils.MakeChain(ctx, stack, false)
+	chain, db := utils.MakeChain(ctx, stack, &cfg.Eth, false)
 	defer db.Close()
 
 	var (
@@ -444,10 +447,10 @@ func exportHistory(ctx *cli.Context) error {
 		utils.Fatalf("usage: %s", ctx.Command.ArgsUsage)
 	}
 
-	stack, _ := makeConfigNode(ctx)
+	stack, cfg := makeConfigNode(ctx)
 	defer stack.Close()
 
-	chain, _ := utils.MakeChain(ctx, stack, true)
+	chain, _ := utils.MakeChain(ctx, stack, &cfg.Eth, true)
 	start := time.Now()
 
 	var (

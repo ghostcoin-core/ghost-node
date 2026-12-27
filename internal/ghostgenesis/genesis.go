@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with go-ethereum. If not, see <http://www.gnu.org/licenses/>.
 
-package main
+package ghostgenesis
 
 import (
 	"fmt"
@@ -99,9 +99,8 @@ func presetParams() (ghostrules.Params, error) {
 // difficulty, the base fee the initial one, and nothing is allocated: value
 // enters only by block rewards and reveals.
 //
-// The chain configuration only shapes the header here (London from block 0,
-// no withdrawals, blob or beacon root fields); the header does not carry the
-// chain ID. The built-in chain configuration is not part of this rule.
+// The header does not encode the chain ID. Use the launch profile even for
+// historical comparisons so the object cannot be mistaken for a test chain.
 func genesisOf(bitcoinHash [32]byte, medianTime uint32) (*genesisT.Genesis, error) {
 	p, err := presetParams()
 	if err != nil {
@@ -109,7 +108,7 @@ func genesisOf(bitcoinHash [32]byte, medianTime uint32) (*genesisT.Genesis, erro
 	}
 	anchor := Display(bitcoinHash)
 	return &genesisT.Genesis{
-		Config:     ghost.InternalNetGenesis().Config,
+		Config:     ghost.MainNetConfig(),
 		Timestamp:  genesisTime(medianTime),
 		ExtraData:  anchor[:],
 		GasLimit:   GenesisGasLimit,
