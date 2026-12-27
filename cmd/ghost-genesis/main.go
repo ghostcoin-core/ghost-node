@@ -18,6 +18,9 @@
 // Bitcoin-block rule (spec 06, section 8).
 //
 //	ghost-genesis derive -tl <unix seconds> -headers <file>
+//	ghost-genesis launch -headers <file>
+//
+// Launch uses the compiled cutoff. Derive accepts a time for comparisons.
 //
 // The header file holds raw 80-byte Bitcoin mainnet block headers, the first
 // of them the mainnet checkpoint pinned in the command and each other linked

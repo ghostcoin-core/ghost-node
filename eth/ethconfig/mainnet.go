@@ -3,8 +3,6 @@ package ethconfig
 import (
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"reflect"
 	"time"
 
@@ -42,33 +40,9 @@ func (c *Config) selectMainNet(path string, launch uint64, now int64) error {
 	if c.Genesis != nil || c.NetworkId != 0 && c.NetworkId != ghost.MainNetChainID {
 		return errors.New("mainnet cannot be combined with another genesis or network")
 	}
-	// Opening a pipe can wait for a writer. The input must be a saved file.
-	if info, err := os.Stat(path); err != nil {
-		return fmt.Errorf("checking local Bitcoin headers: %w", err)
-	} else if !info.Mode().IsRegular() {
-		return errors.New("expected a regular file of Bitcoin headers")
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("opening local Bitcoin headers: %w", err)
-	}
-	defer f.Close()
-	// Only the checkpoint through confirmation is needed. Bound the file
-	// before allocating the parsed tree, including if the file grows.
-	const limit = 80 * 100_000
-	info, err := f.Stat()
+	headers, err := ghostgenesis.ReadSnapshot(path)
 	if err != nil {
 		return err
-	}
-	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit || info.Size()%80 != 0 {
-		return errors.New("expected a regular file with 1 to 100000 complete Bitcoin headers")
-	}
-	headers, err := io.ReadAll(io.LimitReader(f, info.Size()+1))
-	if err != nil {
-		return err
-	}
-	if int64(len(headers)) != info.Size() {
-		return errors.New("Bitcoin header file changed length")
 	}
 	d, err := ghostgenesis.Derive(launch, headers)
 	if err != nil {
