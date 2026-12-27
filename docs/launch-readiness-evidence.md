@@ -2,8 +2,8 @@
 
 This record shows, item by item, where the launch readiness gate stands. The
 gate is the list of conditions that must hold before a launch date is set:
-genesis supply, the authority checks of a release build, mining, the
-installer, the outline's pre-launch list and the release timing. Each item
+genesis supply, the authority checks of a release build, mining, verified
+source builds, the outline's pre-launch list and the release timing. Each item
 names the check that shows it, the command that runs the check, what the
 check covers and what it leaves out.
 
@@ -25,14 +25,15 @@ record.
 | 2c | No checkpoint override in release builds | Met | `TestReleaseHasNoCheckpointOverride` |
 | 3 | Two independent operators derive the same genesis, byte for byte, from the frozen software's Bitcoin-block rule | Open | Needs the frozen release and two operators' records |
 | 4 | Solo mining through getWork with an existing RandomX miner configured for Ghost | Met for the getWork protocol; open for a named third-party miner | `TestSoloMiningExternalMiner`, [mining.md](mining.md) |
-| 5a | The one-command installer verifies signatures | Met | `TestPinVerifierHashesInstalls` and the installer's refusal tests |
-| 5b | A normal downloadable app exists | Open | Needs the published app |
+| 5 | Authenticated source and independent rebuilds | Open | Frozen source record, separately controlled mirror and matching builds required |
+| 5a | The one-command installer verifies signatures | Deferred | Retain the approval and refusal tests for any future binary release |
+| 5b | A normal downloadable app exists | Deferred | Separate decision required before binary distribution |
 | 6 | The outline's pre-launch list is complete | Open | Needs the list checked item by item |
 | 7 | The date was made public 30 or more days ahead; the final software was frozen and published 14 or more days ahead | Open | Needs the frozen release and the announcement |
 
-Items 3, 5b, 6 and 7, and item 1 against the frozen release, are carried by
-the follow-up work on the frozen-release genesis derivation, the installer
-app and the announcement timing.
+For a source-only launch, keep items 1 through 7 as gates. Items 5a and
+5b apply only to future binary distribution. Source verification cannot
+substitute for independent genesis derivation, launch miners or notice.
 
 "Release build" below means this tree built with the `ghostrelease` tag, the
 tag `build/ci.go` builds `geth` with. No release has been frozen yet, so
@@ -193,7 +194,13 @@ full 8-byte nonce space.
 third-party miner program. A run of a named existing miner, built with
 Ghost's salt and pointed at a node's getWork, is not recorded yet.
 
-## 5. Installer and app
+## 5. Source distribution
+
+Use the [source verification instructions](source.md). Record the full
+commit, archive digest, signed record, mirror and each independently
+rebuilt target's digest. Reproduce the selected client before the freeze.
+Two builds under the same administration count as one source of evidence.
+Existing installer checks remain in place and cannot authorize mainnet.
 
 ### 5a. The one-command installer verifies signatures
 
@@ -223,8 +230,8 @@ before it unpacks or runs it. The refusals are covered in
 
 ### 5b. A normal downloadable app
 
-**Open.** It needs the published app, its download page and its signature
-or notarisation recorded here.
+**Deferred.** Any future binary launch requires separate evidence for the
+published app, download page and signature or notarisation.
 
 ## 6. The outline's pre-launch list
 
@@ -235,8 +242,9 @@ part of it; the rest has not been checked yet.
 ## 7. Release timing
 
 **Open.** It needs the date and place of the public announcement of the
-launch date, 30 or more days before it, and the commit, tag, checksums and
-publication date of the frozen final software, 14 or more days before it.
+launch date, 30 or more days before it, and the exact source commit,
+verified record, checksums and publication date of the frozen final
+software, 14 or more days before it.
 
 ## Results
 

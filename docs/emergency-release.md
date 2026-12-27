@@ -1,5 +1,11 @@
 # Releases and emergency updates
 
+The first public launch uses [verified source builds](source.md).
+Official installers are deferred. The offline signing devices, enrollment
+and migration steps below apply to binary distribution only. A source
+record cannot authorize an installer or release an update to an existing
+installation. Keep binary publication disabled.
+
 A fix that cannot wait follows the same approval process as every other
 release. Prepare sensitive changes in a private security advisory fork,
 obtain independent review, and follow [the backport policy](../SECURITY-BACKPORTS.md)
@@ -41,8 +47,8 @@ cannot supply an approval. Keep branch protection and code review intact.
 
 ## Founder-led releases
 
-One pseudonymous maintainer operates the three disconnected signing
-devices at launch. The maintainer can authorize a software release alone.
+If binary distribution resumes, one pseudonymous maintainer may operate
+the three disconnected signing devices and authorize a binary release alone.
 Separate keys protect against loss of a single key. They do not provide
 independent human approval. A malicious or compromised maintainer could
 distribute harmful software. Operators should verify the source, reproduce
