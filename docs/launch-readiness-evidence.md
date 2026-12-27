@@ -4,15 +4,17 @@ Ghost has no announced launch date. This record tracks the checks for an
 experimental source-only launch. Operators do not hold signing keys for the
 project. They choose the code they run and check the same public inputs.
 
-1. **Before announcing a date**, rehearse the checks below and line up
-   independent builders, an independent mirror, reachable peers and miners.
-2. **Before launch**, give at least 30 days of public notice. Use measured
-   mining capacity to check the initial difficulty. Publish the frozen
-   revision and its signed source record at least 14 days in advance.
-   Repeat the build, mining and supply checks on that revision.
-3. **At launch**, the Bitcoin anchor becomes knowable once the selected
-   block has six confirmations. Two independent operators must compare
-   their results. Stop if they disagree.
+1. **Prepare the source.** The founder publishes the code for anyone to
+   inspect, build, mirror and run. Confirm independent builds and reachable
+   peers. Use measured mining capacity to check the starting difficulty.
+2. **Publish the release.** Announce the frozen source and the start rule
+   together. Publish the exact commit, signed build record, checksums and
+   peer information before the Bitcoin anchor is known. Repeat the build,
+   mining and supply checks on the frozen revision.
+3. **Start together.** After the selected Bitcoin block reaches six
+   confirmations, two independent operators compare genesis. Publish the
+   matching block and inputs. Block zero has no reward or allocation.
+   The founder and everyone else can mine block one on the same terms.
 
 An item is **met** only when its check runs and passes on the commit recorded
 under [Results](#results). An item that needs something this repository
@@ -36,11 +38,11 @@ record.
 | 5a | The one-command installer verifies signatures | Deferred | Retain the approval and refusal tests for any future binary release |
 | 5b | A normal downloadable app exists | Deferred | Separate decision required before binary distribution |
 | 6 | The outline's pre-launch list is complete | Open | Needs the list checked item by item |
-| 7 | The date was made public 30 or more days ahead; the final software was frozen and published 14 or more days ahead | Open | Needs the frozen release and the announcement |
+| 7 | The frozen source and announcement were public before the cutoff and before the selected Bitcoin block was known | Open | Needs the frozen release and the announcement |
 
 For a source-only launch, keep items 1 through 7 as gates. Items 5a and
 5b apply only to future binary distribution. Source verification cannot
-substitute for independent genesis derivation, launch miners or notice.
+substitute for independent genesis derivation, launch miners or public release.
 
 "Release build" below means this tree built with the `ghostrelease` tag, the
 tag `build/ci.go` builds `geth` with. No release has been frozen yet, so
@@ -332,14 +334,42 @@ published app, download page and signature or notarisation.
 | No special balances | Verify zero allocation, empty state and issuance on the frozen source (items 1 and 3) |
 | Open participation | Confirm reachable peers, participating miners and measured launch hash rate. Recalculate the initial difficulty using section 4.5 of the consensus specification |
 | Equal start | Independent records of the selected Bitcoin block and derived genesis (item 3). No founder allocation or privileged start |
-| Notice and freeze | Public records with dates, source IDs and checksums (item 7) |
+| Public release order | Public records with dates, source IDs and checksums (item 7) |
 
 ## 7. Release timing
 
-**Open.** It needs the date and place of the public announcement of the
-launch date, 30 or more days before it, and the exact source commit,
-verified record, checksums and publication date of the frozen final
-software, 14 or more days before it.
+**Open.** Record when the source, signed record, checksums, peers and
+announcement were publicly available. Use the latest of those times as
+the publication time. There is no fixed waiting period.
+The frozen cutoff must still be in the future at publication. Independently
+observe and save the Bitcoin tip then. If the crossing is already known,
+the release is late or operators cannot reproduce the build before the
+start, stop and publish a new candidate with a future cutoff.
+
+After the cutoff, use the verified source and the raw header snapshot
+from item 3. Save the output only on success.
+
+```bash
+set -euo pipefail
+work=$(mktemp -d)
+go run ./cmd/ghost-genesis launch -headers "${HEADERS:?}" > "$work/launch.txt"
+cat "$work/launch.txt"
+```
+
+Compare the six output lines with the independent reference on the same
+snapshot. Across different tips, depths can differ but each must reach
+six. The selected height, Bitcoin hash, median, genesis hash and full
+genesis bytes must agree. The command uses the compiled cutoff
+and refuses an early start. It cannot authenticate a publication time
+or establish when Bitcoin miners first knew the block. Keep independent
+publication records. Neither the publisher nor this command can select
+another genesis for the node.
+
+A repository move does not change block zero. Keep the original Git objects
+and signed records with their original repository identity. Verify new
+builds under the new identity and compare the chain ID, rules and genesis
+before switching. Do not silently substitute a new repository for an old
+attestation.
 
 ## Results
 

@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -367,6 +368,90 @@ func TestGenesisDataMarkerRoot(t *testing.T) {
 		}
 		if _, err := types.DecodeGhostHeader(headerRLP); err != nil {
 			t.Errorf("%s: header is not in the Ghost layout: %v", name, err)
+		}
+	}
+}
+
+func TestFrozenLaunch(t *testing.T) {
+	const cutoff = 1792160678
+	read := func(suffix string) string {
+		b, err := os.ReadFile(filepath.Join(fixtureDir, "historical."+suffix+".hex"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(strings.Fields(string(b)), "")
+	}
+	headers, err := hex.DecodeString(read("headers"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "headers")
+	if err := os.WriteFile(path, headers, 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-headers", path}
+	var out, reference bytes.Buffer
+	if err := runLaunch(args, cutoff, cutoff, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"derive", "-tl", "1792160678", "-headers", path}, &reference, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out.Bytes(), reference.Bytes()) || !strings.HasSuffix(out.String(), "genesis-block "+read("genesis")+"\n") {
+		t.Fatal("launch result differs from the public reference")
+	}
+	for _, tc := range []struct {
+		name  string
+		at    uint64
+		now   int64
+		input []string
+	}{
+		{"unset", 0, cutoff, args},
+		{"early", cutoff, cutoff - 1, args},
+		{"negative clock", cutoff, -1, args},
+		{"missing headers", cutoff, cutoff, nil},
+		{"override", cutoff, cutoff, append(args, "-tl", "1")},
+		{"extra", cutoff, cutoff, append(args, "extra")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out.Reset()
+			if err := runLaunch(tc.input, tc.at, tc.now, &out, io.Discard); err == nil || out.Len() != 0 {
+				t.Fatal("expected refusal without an output block")
+			}
+		})
+	}
+	out.Reset()
+	if err := os.WriteFile(path, headers[:len(headers)-BitcoinHeaderSize], 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runLaunch(args, cutoff, cutoff, &out, io.Discard); !errors.Is(err, ErrTooFewConfirmations) || out.Len() != 0 {
+		t.Fatalf("expected five-confirmation refusal, got %v", err)
+	}
+}
+
+func TestLaunchCommandUsesFrozenTime(t *testing.T) {
+	var out bytes.Buffer
+	err := Run([]string{"launch", "-headers", "unused"}, &out, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "no mainnet launch time is frozen") || out.Len() != 0 {
+		t.Fatalf("unscheduled command should refuse before file access, got %v", err)
+	}
+}
+
+func TestLaunchSnapshotLimits(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := ReadSnapshot(dir); err == nil {
+		t.Fatal("accepted a directory")
+	}
+	path := filepath.Join(dir, "headers")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int64{0, BitcoinHeaderSize - 1, BitcoinHeaderSize * 100001} {
+		if err := os.Truncate(path, size); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadSnapshot(path); err == nil {
+			t.Fatalf("accepted snapshot length %d", size)
 		}
 	}
 }
