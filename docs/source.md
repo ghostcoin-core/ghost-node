@@ -12,8 +12,8 @@ the code is correct or whether another operator agrees with the rules.
 
 Confirm the **full 40-character commit** through a separate trusted
 channel. Review the source, build scripts, pinned dependencies and
-[CI workflow](../.github/workflows/ci.yml). Compare with a mirror under
-separate control. Never accept a moving branch name as a frozen release.
+[CI workflow](../.github/workflows/ci.yml). When a separate mirror exists,
+compare it. Never accept a moving branch name as a frozen release.
 An operator can keep running an earlier version. Incompatible rules can
 split a network.
 
@@ -84,8 +84,9 @@ test "$actual" = "$expected"
 printf 'Verified %s on %s-%s at %s\n' "$actual" "$os" "$arch" "$REV"
 ```
 
-Compare results with an independent operator using the same target and
-toolchain. Stop on disagreement. To exercise the verified executable on
+Anyone can compare their own results on the same target and
+toolchain without registering with the publisher. Stop on disagreement.
+To exercise the verified executable on
 the [internal test network](internal-network.md), skip the development
 build step. Running `make geth` would replace your verified file.
 

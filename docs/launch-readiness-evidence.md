@@ -5,20 +5,22 @@ experimental source-only launch. Operators do not hold signing keys for the
 project. They choose the code they run and check the same public inputs.
 
 1. **Prepare the source.** The founder publishes the code for anyone to
-   inspect, build, mirror and run. Confirm independent builds and reachable
-   peers. Use measured mining capacity to check the starting difficulty.
+   inspect, build, mirror and run. Check a clean build against the signed
+   record. Prepare a reachable first node and check starting difficulty
+   using measured solo mining performance. Record the assumptions.
 2. **Publish the release.** Announce the frozen source and the start rule
    together. Publish the exact commit, signed build record, checksums and
    peer information before the Bitcoin anchor is known. Repeat the build,
    mining and supply checks on the frozen revision.
 3. **Start together.** After the selected Bitcoin block reaches six
-   confirmations, two independent operators compare genesis. Publish the
-   matching block and inputs. Block zero has no reward or allocation.
+   confirmations, compare the node and reference derivations. Publish the
+   matching block and inputs so every participant can repeat the checks.
+   Block zero has no reward or allocation.
    The founder and everyone else can mine block one on the same terms.
 
 An item is **met** only when its check runs and passes on the commit recorded
 under [Results](#results). An item that needs something this repository
-cannot hold (a frozen release, a second operator, an announcement) is
+cannot hold (a frozen release, the Bitcoin anchor, an announcement) is
 **open** until that evidence is added here.
 
 Choosing the launch date is the founder's decision and is not part of this
@@ -32,17 +34,19 @@ record.
 | 2a | No fake-seal mode in release builds | Met | `TestReleaseHasNoFakeSeals` |
 | 2b | No verifier swap in release builds | Met | `TestReleaseBuildInstallsNoVerifier` |
 | 2c | No checkpoint override in release builds | Met | `TestReleaseHasNoCheckpointOverride` |
-| 3 | Two independent operators derive the same genesis, byte for byte, from the frozen software's Bitcoin-block rule | Open | Needs the frozen release and two operators' records |
+| 3 | Node and reference derive identical block zero from the frozen rule | Open | Needs both outputs and the validated header snapshot |
 | 4 | Solo mining through getWork with an existing RandomX miner configured for Ghost | Protocol and adapted miner exercised locally. Open for the frozen release | `TestSoloMiningExternalMiner`, [mining.md](mining.md) |
-| 5 | Authenticated source and independent rebuilds | Open | Frozen source record, separately controlled mirror and matching builds required |
+| 5 | Authenticated reproducible source | Open | Frozen source record and matching clean build required |
 | 5a | The one-command installer verifies signatures | Deferred | Retain the approval and refusal tests for any future binary release |
 | 5b | A normal downloadable app exists | Deferred | Separate decision required before binary distribution |
 | 6 | The outline's pre-launch list is complete | Open | Needs the list checked item by item |
 | 7 | The frozen source and announcement were public before the cutoff and before the selected Bitcoin block was known | Open | Needs the frozen release and the announcement |
 
 For a source-only launch, keep items 1 through 7 as gates. Items 5a and
-5b apply only to future binary distribution. Source verification cannot
-substitute for independent genesis derivation, launch miners or public release.
+5b apply only to future binary distribution. No volunteer has to sign up,
+run a mirror, submit a rebuild or approve the release. Anyone can perform
+these checks independently. Publish what was checked and by whom. A local
+rebuild does not demonstrate third-party review or decentralization.
 
 "Release build" below means this tree built with the `ghostrelease` tag, the
 tag `build/ci.go` builds `geth` with. No release has been frozen yet, so
@@ -190,13 +194,13 @@ go-ethereum forms); and that no command-line flag in `cmd/utils` or
 `cmd/geth` names a checkpoint. CI runs it with the proof verifier's library
 linked (`build/ci-gate.sh`, "Release builds have no checkpoint override").
 
-## 3. Genesis derived independently by two operators
+## 3. Reproduce block zero
 
-**Open.** It needs the frozen software's Bitcoin-block rule run by two
-operators who do not share a machine or a build, each recording the Bitcoin
-block used, the software's commit and checksum, and the hash and SHA-256 of
-the genesis they derived. No launch time is set. There is no launch
-genesis yet.
+**Open.** Run the frozen node and the separate reference on the same
+validated Bitcoin headers. Publish the source revisions, the headers,
+the selected Bitcoin hash and height, and the resulting genesis bytes
+and hash. Anyone can repeat the comparison against their own chain.
+No launch time is set and there is no launch genesis yet.
 
 ### Rehearse the first block
 
@@ -227,13 +231,13 @@ Check it again before the freeze.
 ### When a launch has been announced and frozen
 
 1. Confirm the notice, frozen revision and [source record](source.md).
-   Check that the selected release builds on independent machines.
+   Check a clean rebuild against the signed target digest.
 2. Each operator uses their own fully validating Bitcoin mainnet node.
    Export raw 80-byte headers in order from checkpoint height 971712
    through at least the fifth successor of the first block whose median
    time past reaches the announced time. Use the chain with most work.
    A local file cannot establish what the rest of Bitcoin sees.
-3. Compare both implementations and both operators' results, including
+3. Compare the node and reference outputs, including
    the selected Bitcoin hash and height, Ghost block hash and exact
    encoded block bytes. If the file lacks six confirmations, wait and
    obtain a fresh snapshot. Stop on any disagreement. Apply the
@@ -241,7 +245,7 @@ Check it again before the freeze.
    if the selected block changes.
 4. Keep the agreed header snapshot. Every start requires
    `--ghost.mainnet <snapshot>` and a dedicated `--datadir <directory>`.
-   Use the verified executable and independently confirmed peers via
+   Use the verified executable and confirmed peer addresses via
    `--bootnodes`. Mainnet has no built-in test seeds. The snapshot
    contains only public headers, no accounts or keys. Archive it with
    the frozen source and the launch records. A later chain cannot
@@ -285,9 +289,9 @@ actually intend to run.
 ## 5. Source distribution
 
 Use the [source verification instructions](source.md). Record the full
-commit, archive digest, signed record, mirror and each independently
-rebuilt target's digest. Reproduce the selected client before the freeze.
-Two builds under the same administration count as one source of evidence.
+commit, archive digest, signed record and matching clean build digest.
+Publish the evidence with the release. Mirrors and independent comparisons
+can follow as people join. Investigate any disagreement before proceeding.
 Existing installer checks remain in place and cannot authorize mainnet.
 
 ### 5a. The one-command installer verifies signatures
@@ -327,13 +331,13 @@ published app, download page and signature or notarisation.
 
 | Condition | Evidence still needed |
 |---|---|
-| Open source and mining software | Final source revision, build record, independent mirror and reproductions (item 5) |
+| Open source and mining software | Final source revision, build record, matching clean build (item 5) |
 | Experimental status | Keep the warning in the launch notice. Existing public test coins have no value and cannot migrate |
 | Source-only distribution | Verify a fresh build and a solo mining run on the frozen source. Installer and app delivery are deferred |
 | Solo mining | Record the external miner and result (item 4) |
 | No special balances | Verify zero allocation, empty state and issuance on the frozen source (items 1 and 3) |
-| Open participation | Confirm reachable peers, participating miners and measured launch hash rate. Recalculate the initial difficulty using section 4.5 of the consensus specification |
-| Equal start | Independent records of the selected Bitcoin block and derived genesis (item 3). No founder allocation or privileged start |
+| Open participation | Publish a reachable peer and solo mining instructions. Record measured capacity, assumptions and the starting difficulty per spec 06 section 4.5 |
+| Equal start | Publish both derivations of the Bitcoin anchor and genesis (item 3). No founder allocation or privileged start |
 | Public release order | Public records with dates, source IDs and checksums (item 7) |
 
 ## 7. Release timing
@@ -343,8 +347,8 @@ announcement were publicly available. Use the latest of those times as
 the publication time. There is no fixed waiting period.
 The frozen cutoff must still be in the future at publication. Independently
 observe and save the Bitcoin tip then. If the crossing is already known,
-the release is late or operators cannot reproduce the build before the
-start, stop and publish a new candidate with a future cutoff.
+the release is late or the clean rebuild disagrees, stop and publish
+a new candidate with a future cutoff.
 
 After the cutoff, use the verified source and the raw header snapshot
 from item 3. Save the output only on success.
