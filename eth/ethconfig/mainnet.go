@@ -42,6 +42,12 @@ func (c *Config) selectMainNet(path string, launch uint64, now int64) error {
 	if c.Genesis != nil || c.NetworkId != 0 && c.NetworkId != ghost.MainNetChainID {
 		return errors.New("mainnet cannot be combined with another genesis or network")
 	}
+	// Opening a pipe can wait for a writer. The input must be a saved file.
+	if info, err := os.Stat(path); err != nil {
+		return fmt.Errorf("checking local Bitcoin headers: %w", err)
+	} else if !info.Mode().IsRegular() {
+		return errors.New("expected a regular file of Bitcoin headers")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("opening local Bitcoin headers: %w", err)
