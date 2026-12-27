@@ -766,8 +766,44 @@ const policyRevealLogSize = 8 + 32 + ghostpriv.NoteSize + 20 + 32 + 32
 // slots they opened.
 type guardChain struct {
 	*chainScan
-	spent map[common.Hash]uint64 // the markers spent, by either class, with their blocks
-	slots []common.Hash          // the markers of the slots opened, in order
+	spent          map[common.Hash]uint64 // the markers spent, by either class, with their blocks
+	slots          []common.Hash          // the markers of the slots opened, in order
+	issued, burned big.Int                // block rewards and fees removed on the canonical branch
+}
+
+// guardBurn counts the portion of each fee removed from supply, including
+// gas paid by unsuccessful calls. A reveal pays F = B + ceil(B/10), so
+// floor(10F/11) recovers the window base part B even for the previous
+// window. The burn is the larger of B and the actual gas times base fee.
+// Compute it from the envelope independently of the node's tip split.
+func guardBurn(t *testing.T, tx *types.Transaction, rc *types.Receipt, baseFee *big.Int) *big.Int {
+	t.Helper()
+	gasCost := new(big.Int).Mul(new(big.Int).SetUint64(rc.GasUsed), baseFee)
+	var total *uint256.Int
+	switch tx.Type() {
+	case types.GhostAccountTxType, types.GhostPolicyActionTxType:
+		return gasCost
+	case types.GhostRevealTxType:
+		r, err := ghostpriv.DecodeReveal(tx.GhostRevealEnvelope())
+		if err != nil {
+			t.Fatal(err)
+		}
+		total = r.Fee
+	case types.GhostPolicyRevealTxType:
+		r, err := ghostpriv.DecodePolicyReveal(tx.GhostPolicyRevealEnvelope())
+		if err != nil {
+			t.Fatal(err)
+		}
+		total = r.Fee
+	default:
+		t.Fatalf("unaccounted transaction type %#x in Guard lifecycle", tx.Type())
+	}
+	window := new(big.Int).Mul(total.ToBig(), big.NewInt(10))
+	window.Quo(window, big.NewInt(11))
+	if window.Cmp(gasCost) > 0 {
+		return window
+	}
+	return gasCost
 }
 
 // guardScan reads the receipts of every canonical block of the node. The
@@ -785,7 +821,10 @@ func guardScan(t *testing.T, n *node) *guardChain {
 		if len(receipts) != len(block.Transactions()) {
 			t.Fatalf("node %s: block %d has %d receipts for %d transactions", n.name, num, len(receipts), len(block.Transactions()))
 		}
-		for _, receipt := range receipts {
+		g.issued.Add(&g.issued, reward(num).ToBig())
+		for i, receipt := range receipts {
+			burn := guardBurn(t, block.Transactions()[i], receipt, block.BaseFee())
+			g.burned.Add(&g.burned, burn)
 			for _, l := range receipt.Logs {
 				if receipt.Status != types.ReceiptStatusSuccessful {
 					t.Fatalf("node %s: a log in a failed receipt of block %d", n.name, num)
@@ -966,6 +1005,24 @@ func (s *scenario) requireIdentity(hidden, escrow *uint256.Int, wallets ...*wall
 		}
 		if !remaining.Eq(escrow) {
 			s.t.Fatalf("node %s: the slots hold %v, total escrow is %v", n.name, remaining, escrow)
+		}
+		// Count all accounts, even ones the test did not explicitly create.
+		// A cancel returns escrow to the hidden set, while a payment moves
+		// it into accounts. Neither operation can change overall supply.
+		accounts := new(big.Int)
+		dump := st.RawDump(&state.DumpConfig{SkipCode: true, SkipStorage: true})
+		for key, acc := range dump.Accounts {
+			b, ok := new(big.Int).SetString(acc.Balance, 10)
+			if !ok || b.Sign() < 0 {
+				s.t.Fatalf("node %s: invalid balance %q for %s", n.name, acc.Balance, key)
+			}
+			accounts.Add(accounts, b)
+		}
+		stock := new(big.Int).Add(accounts, coins.ToBig())
+		stock.Add(stock, remaining.ToBig())
+		if new(big.Int).Add(stock, &g.burned).Cmp(&g.issued) != 0 {
+			s.t.Fatalf("node %s at %d: accounts %v + hidden %v + escrow %v + burned %v, want rewards %v",
+				n.name, g.head.Number, accounts, coins, remaining, &g.burned, &g.issued)
 		}
 	}
 }
