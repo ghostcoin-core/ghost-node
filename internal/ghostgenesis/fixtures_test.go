@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with go-ethereum. If not, see <http://www.gnu.org/licenses/>.
 
-package main
+package ghostgenesis
 
 import (
 	"encoding/hex"
@@ -212,16 +212,16 @@ func rawHeaders(headers []fixtureHeader) []byte {
 
 // rebuildEnv names the environment variable that, set to 1, makes the tests
 // rewrite every pinned file in testdata from the generator and the command
-// instead of comparing: GHOST_GENESIS_REBUILD=1 go test ./cmd/ghost-genesis.
+// instead of comparing: GHOST_GENESIS_REBUILD=1 go test ./internal/ghostgenesis.
 const rebuildEnv = "GHOST_GENESIS_REBUILD"
 
 // requirePinned fails unless testdata/name holds want, printing want so the
 // file can be rebuilt.
 func requirePinned(t *testing.T, name, want string) {
 	t.Helper()
-	path := filepath.Join("testdata", name)
+	path := filepath.Join(fixtureDir, name)
 	if os.Getenv(rebuildEnv) == "1" {
-		if err := os.MkdirAll("testdata", 0o755); err != nil {
+		if err := os.MkdirAll(fixtureDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(path, []byte(want), 0o644); err != nil {
@@ -249,7 +249,7 @@ func loadFixture(t *testing.T, name string) (string, []byte) {
 		t.Fatalf("no fixture %s", name)
 	}
 	requirePinned(t, name+".headers.hex", headerFileHex(f.headers))
-	stored, err := os.ReadFile(filepath.Join("testdata", name+".headers.hex"))
+	stored, err := os.ReadFile(filepath.Join(fixtureDir, name+".headers.hex"))
 	if err != nil {
 		t.Fatal(err)
 	}

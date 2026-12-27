@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -142,9 +143,39 @@ func loadBaseConfig(ctx *cli.Context) gethConfig {
 		}
 	}
 
+	if err := selectGhostNetwork(ctx, &cfg.Eth); err != nil {
+		utils.Fatalf("Cannot select Ghost network: %v", err)
+	}
 	// Apply flags.
 	utils.SetNodeConfig(ctx, &cfg.Node)
 	return cfg
+}
+
+func selectGhostNetwork(ctx *cli.Context, config *ethconfig.Config) error {
+	if !ctx.IsSet(utils.GhostMainNetFlag.Name) {
+		if ctx.Uint64(utils.NetworkIdFlag.Name) == ghost.MainNetChainID ||
+			config.NetworkId == ghost.MainNetChainID ||
+			(config.Genesis != nil && ghost.UsesMainNet(config.Genesis.Config)) {
+			return errors.New("the mainnet ID alone cannot select a chain, use --ghost.mainnet")
+		}
+		return nil
+	}
+	// An empty --datadir is cleaned to "." by DirectoryFlag.
+	dir := ctx.String(utils.DataDirFlag.Name)
+	if !ctx.IsSet(utils.DataDirFlag.Name) || dir == "" || dir == "." {
+		return errors.New("--ghost.mainnet requires an explicit, separate --datadir")
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	if abs == node.DefaultConfig.DataDir {
+		return errors.New("--ghost.mainnet requires a --datadir separate from the default network")
+	}
+	if ctx.Bool(utils.DeveloperFlag.Name) || ctx.Bool(utils.DeveloperPoWFlag.Name) || ctx.IsSet(utils.NetworkIdFlag.Name) {
+		return errors.New("--ghost.mainnet cannot be combined with developer mode or --networkid")
+	}
+	return config.SelectMainNet(ctx.String(utils.GhostMainNetFlag.Name))
 }
 
 // makeConfigNode loads geth configuration and creates a blank node instance.

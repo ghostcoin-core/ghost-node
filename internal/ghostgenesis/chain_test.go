@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with go-ethereum. If not, see <http://www.gnu.org/licenses/>.
 
-package main
+package ghostgenesis
 
 import (
 	"bytes"
@@ -32,11 +32,13 @@ import (
 	"testing"
 )
 
+const fixtureDir = "../../cmd/ghost-genesis/testdata"
+
 // mainnetHeaders reads testdata/mainnet.headers.hex, real Bitcoin mainnet
 // headers 971712 to 971714, the first of them the checkpoint.
 func mainnetHeaders(t *testing.T) []byte {
 	t.Helper()
-	stored, err := os.ReadFile(filepath.Join("testdata", "mainnet.headers.hex"))
+	stored, err := os.ReadFile(filepath.Join(fixtureDir, "mainnet.headers.hex"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +75,7 @@ func writeHeaders(t *testing.T, raw []byte) string {
 func runRelease(t *testing.T, raw []byte) error {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	err := run([]string{"derive", "-tl", strconv.Itoa(fixtureTL), "-headers", writeHeaders(t, raw)}, &stdout, &stderr)
+	err := Run([]string{"derive", "-tl", strconv.Itoa(fixtureTL), "-headers", writeHeaders(t, raw)}, &stdout, &stderr)
 	if err != nil && stdout.Len() != 0 {
 		t.Fatalf("a refused derivation printed %q", stdout.String())
 	}
@@ -356,11 +358,15 @@ func TestDifficultyRetarget(t *testing.T) {
 // chain's fields, the easy bits of the test chains, an environment variable,
 // a flag other than -tl and -headers, or a package variable other than an
 // error.
-func releaseViolations(t *testing.T, dir string) []string {
+func releaseViolations(t *testing.T, dir string, also ...string) []string {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
-	if err != nil {
-		t.Fatal(err)
+	var paths []string
+	for _, root := range append([]string{dir}, also...) {
+		found, err := filepath.Glob(filepath.Join(root, "*.go"))
+		if err != nil || len(found) == 0 {
+			t.Fatalf("reading command files in %s: %v", root, err)
+		}
+		paths = append(paths, found...)
 	}
 	fset := token.NewFileSet()
 	var files []*ast.File
@@ -496,7 +502,7 @@ func isSelector(e ast.Expr, pkg, name string) bool {
 
 func TestReleaseHasNoTestCheckpoint(t *testing.T) {
 	// The command's source builds mainnet's chain alone.
-	for _, v := range releaseViolations(t, ".") {
+	for _, v := range releaseViolations(t, ".", "../../cmd/ghost-genesis") {
 		t.Error(v)
 	}
 	// Its one chain is mainnet's, at the pinned checkpoint.

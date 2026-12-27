@@ -119,6 +119,10 @@ type Config struct {
 	// If nil, the Ethereum main net block is used.
 	Genesis *genesisT.Genesis `toml:",omitempty"`
 
+	// Only SelectMainNet sets this after checking the frozen Bitcoin rule.
+	// Configuration files and the ordinary genesis import cannot set it.
+	mainNetGenesis common.Hash
+
 	// Protocol options
 	NetworkId        uint64 // Network ID to use for selecting peers to connect to. When 0, chainID is used.
 	ProtocolVersions []uint // Protocol versions are the supported versions of the eth protocol (first is primary).
@@ -241,11 +245,18 @@ func ConsensusChainID(config ctypes.ChainConfigurator, networkID uint64) *big.In
 }
 
 // consensusParams returns the RandomX consensus constants of a chain, by its
-// chain ID. Only the public test network, the internal test network and
-// developer mode have them; the launch genesis adds its own entry.
+// chain ID. Mainnet has no usable parameters before the source freeze.
 func consensusParams(chainID *big.Int) (ghostrules.Params, error) {
 	if chainID != nil && chainID.IsUint64() {
 		switch chainID.Uint64() {
+		case ghost.MainNetChainID:
+			if ghost.MainNetLaunchTime == 0 {
+				return ghostrules.Params{}, errMainNetUnscheduled
+			}
+			if CheckpointsAllowed {
+				return ghostrules.Params{}, errMainNetBuild
+			}
+			return ghostrules.Launch30s(), nil
 		case ghost.TestNetChainID:
 			return ghost.TestNetParams(), nil
 		case ghost.InternalNetChainID, ghost.DeveloperChainID:
@@ -257,8 +268,7 @@ func consensusParams(chainID *big.Int) (ghostrules.Params, error) {
 
 // PublicNetwork reports whether chainID names a public Ghost network: one with
 // consensus parameters other than the internal network and developer mode.
-// Today that is the public test network; the launch genesis's entry in
-// consensusParams makes it one too.
+// This includes mainnet only in a configured release build.
 func PublicNetwork(chainID *big.Int) bool {
 	if _, err := consensusParams(chainID); err != nil {
 		return false
@@ -272,6 +282,11 @@ func PublicNetwork(chainID *big.Int) bool {
 // parameters of its chain ID, and a chain ID without parameters is an error.
 // The ethash test modes keep their ethash engines, outside release builds.
 func CreateConsensusEngine(stack *node.Node, ethashConfig *ethash.Config, cliqueConfig *ctypes.CliqueConfig, chainID *big.Int, notify []string, noverify bool, db ethdb.Database) (consensus.Engine, error) {
+	// Only the normal, fully verifying RandomX path below can run mainnet.
+	if chainID != nil && chainID.IsUint64() && chainID.Uint64() == ghost.MainNetChainID &&
+		(cliqueConfig != nil || ethashConfig == nil || ethashConfig.PowMode != ethash.ModeNormal || noverify) {
+		return nil, fmt.Errorf("Ghost mainnet requires verified RandomX consensus")
+	}
 	// If proof-of-authority is requested, set it up
 	var engine consensus.Engine
 	if cliqueConfig != nil {
