@@ -642,7 +642,12 @@ case "$1 $2" in
 	exit 0
 	;;
 "bootout $node.update")
+	[ -z "$STUB_OLD_AGENT" ] || exit 1
 	exit 0
+	;;
+"print $node.update")
+	[ "$STUB_OLD_AGENT" = loaded ]
+	exit $?
 	;;
 "bootout $dash")
 	stop_dash
@@ -653,6 +658,7 @@ case "$1 $2" in
 	exit 0
 	;;
 "print-disabled gui/$(id -u)")
+	[ "$STUB_OLD_AGENT" != unreachable ] || exit 1
 	echo "disabled services = {"
 	for f in "$STUB_DIR"/disabled.*; do
 		[ -f "$f" ] && printf '\t"%s" => disabled\n' "${f##*/disabled.}"
@@ -1215,10 +1221,10 @@ func TestInstallScriptInstallsAndStarts(t *testing.T) {
 	unitDir := func(env *installEnv) string { return filepath.Join(env.home, ".config", "systemd", "user") }
 	holdDefaultP2PPort(t)
 
-	t.Run("systemd", func(t *testing.T) {
+	t.Run("daily updates by request", func(t *testing.T) {
 		env := newInstallEnv(t, envOptions{systemctl: stubSystemctl, cpus: 6})
 		stopNodeAtCleanup(t, filepath.Join(env.stubs, "service.pid"))
-		out, err := env.run(t, script, rs, true)
+		out, err := env.run(t, script, rs, true, "GHOST_AUTO_UPDATE=1")
 		if err != nil {
 			t.Fatalf("install.sh failed: %v", err)
 		}
@@ -1253,26 +1259,55 @@ func TestInstallScriptInstallsAndStarts(t *testing.T) {
 		}
 		checkServedRelease(t, rs, len(rs.servedFiles())-3)
 		checkInstalledAndMining(t, env, geth, out)
+
+		// The older installer wrote the same files without asking. A
+		// reinstall must also honor an explicit opt-out over an opt-in.
+		out, err = env.run(t, script, rs, true, "GHOST_AUTO_UPDATE=1", "GHOST_NO_UPDATE=1")
+		if err != nil || !strings.Contains(out, "automatic updates are off") {
+			t.Fatalf("could not opt out on reinstall: %v %s", err, out)
+		}
+		if names := entries(t, unitDir(env)); len(names) != 1 || names[0] != "ghost-node.service" ||
+			!strings.Contains(env.calls(t), "systemctl --user disable --now ghost-node-update.timer") {
+			t.Fatalf("reinstall did not retire the old timer: %v", names)
+		}
 	})
 
 	t.Run("systemd without updates", func(t *testing.T) {
 		env := newInstallEnv(t, envOptions{systemctl: stubSystemctl})
 		stopNodeAtCleanup(t, filepath.Join(env.stubs, "service.pid"))
-		out, err := env.run(t, script, rs, true, "GHOST_NO_UPDATE=1")
+		out, err := env.run(t, script, rs, true)
 		if err != nil {
 			t.Fatalf("install.sh failed: %v", err)
 		}
 		if names := entries(t, unitDir(env)); len(names) != 1 || names[0] != "ghost-node.service" {
-			t.Fatalf("with GHOST_NO_UPDATE=1 the units are %v", names)
+			t.Fatalf("by default the units are %v", names)
 		}
 		if calls := env.calls(t); strings.Contains(calls, "timer") {
-			t.Fatalf("with GHOST_NO_UPDATE=1 the script enabled a timer:\n%s", calls)
+			t.Fatalf("by default the script enabled a timer:\n%s", calls)
 		}
 		if _, err := os.Stat(filepath.Join(env.home, ".ghost-node", "update")); err != nil {
-			t.Fatalf("with GHOST_NO_UPDATE=1 there is no update script to run by hand: %v", err)
+			t.Fatalf("by default there is no update script to run by hand: %v", err)
 		}
 		if !strings.Contains(out, "automatic updates are off") {
 			t.Fatal("the script did not say that automatic updates are off")
+		}
+	})
+
+	t.Run("cannot retire old timer", func(t *testing.T) {
+		env := newInstallEnv(t, envOptions{systemctl: stubNoSystemd})
+		if err := os.MkdirAll(unitDir(env), 0700); err != nil {
+			t.Fatal(err)
+		}
+		timer := filepath.Join(unitDir(env), "ghost-node-update.timer")
+		if err := os.WriteFile(timer, []byte("old timer"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := env.run(t, script, rs, true)
+		if err == nil || !strings.Contains(out, "could not disable ghost-node-update.timer") {
+			t.Fatalf("unexpected result with an unreachable timer: %v %s", err, out)
+		}
+		if _, err := os.Stat(filepath.Join(env.home, ".ghost-node", "update")); !os.IsNotExist(err) {
+			t.Fatal("wrote a new updater while an old timer could still run")
 		}
 	})
 
@@ -1502,10 +1537,10 @@ func sameFiles(a, b map[string][32]byte) bool {
 
 // installRunning installs release with the stub service manager of env and
 // waits for the node to run.
-func installRunning(t *testing.T, env *installEnv, script string, rs *releaseServer, geth string) {
+func installRunning(t *testing.T, env *installEnv, script string, rs *releaseServer, geth string, extraEnv ...string) {
 	t.Helper()
 	stopNodeAtCleanup(t, filepath.Join(env.stubs, "service.pid"))
-	out, err := env.run(t, script, rs, true)
+	out, err := env.run(t, script, rs, true, extraEnv...)
 	if err != nil {
 		t.Fatalf("install.sh failed: %v", err)
 	}
@@ -1627,7 +1662,7 @@ func checkUpdatedTo(t *testing.T, env *installEnv, rs *releaseServer, newGeth []
 }
 
 // TestInstallScriptAppliesUpdate installs a release, then serves a newer one
-// and runs the installed update script, as its daily timer would.
+// and runs the installed update script by hand.
 func TestInstallScriptAppliesUpdate(t *testing.T) {
 	release, geth := internalNetRelease(t)
 	verifier := builtVerifier(t)
@@ -1638,7 +1673,20 @@ func TestInstallScriptAppliesUpdate(t *testing.T) {
 	script := writeScript(t, key, sha256Hex(verifier))
 	installRunning(t, env, script, rs, geth)
 
+	// An older scheduled updater invokes the new installer this way.
+	// The operator must migrate explicitly, before the new version runs.
+	before := len(rs.servedPaths())
+	state := snapshot(t, env)
+	out, err := env.runArgs(t, script, []string{"--update"}, rs, true, "GHOST_NEWEST_INSTALLER=1")
+	checkUpdateRefused(t, env, state, out, err, "previous updater")
+	if len(rs.servedPaths()) != before {
+		t.Fatal("legacy handoff downloaded files")
+	}
+
 	checkUpdateApplied(t, env, rs, key, script, release["geth"], "systemctl --user restart ghost-node.service\n")
+	if strings.Contains(env.calls(t), "ghost-node-update.timer") {
+		t.Fatal("a manual update changed the daily schedule")
+	}
 }
 
 // installPinned installs, from rs, the script at path pinned to the release
@@ -1680,7 +1728,7 @@ func publishNewer(t *testing.T, rs *releaseServer, key *signer, tag string, arch
 // TestInstallScriptUpdatesToNewerRelease installs a release whose installer
 // pins it, as a published install.sh does, then publishes a newer release,
 // whose installer pins it and another ghost-verify, and runs the installed
-// update script, as its daily timer would: the node moves to the newer
+// update script by hand. The node moves to the newer
 // release and keeps its config and mining address.
 func TestInstallScriptUpdatesToNewerRelease(t *testing.T) {
 	release, geth := internalNetRelease(t)
@@ -2171,7 +2219,7 @@ func TestInstallScriptDarwin(t *testing.T) {
 	env := newInstallEnv(t, envOptions{darwin: true, stockMac: true, cpus: 18})
 	checkStockMac(t, env)
 	script := writeScript(t, key, sha256Hex(verifier))
-	installRunning(t, env, script, rs, geth)
+	installRunning(t, env, script, rs, geth, "GHOST_AUTO_UPDATE=1")
 	checkServedRelease(t, rs, 0)
 	checkNoOpenSSL(t, env)
 
@@ -2212,7 +2260,35 @@ func TestInstallScriptDarwin(t *testing.T) {
 		t.Fatalf("the script used systemd on a Mac:\n%s", calls)
 	}
 
+	// Do not replace the updater if the old schedule may still be running.
+	for _, state := range []string{"loaded", "unreachable"} {
+		before := snapshot(t, env)
+		out, err := env.run(t, script, rs, true, "STUB_OLD_AGENT="+state)
+		if err == nil || !strings.Contains(out, "could not unload") {
+			t.Fatalf("old agent %s: %v %s", state, err, out)
+		}
+		if !sameFiles(before.files, baseFiles(t, env)) || env.servicePID(t) != before.pid {
+			t.Fatal("failed schedule removal changed the running installation")
+		}
+	}
+
+	// A dashboard may have unloaded the job already. Remove the plist
+	// on reinstall so the old schedule cannot return at login.
+	out, err := env.run(t, script, rs, true, "STUB_OLD_AGENT=unloaded")
+	if err != nil || !strings.Contains(out, "automatic updates are off") {
+		t.Fatalf("could not switch to manual updates: %v %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(agents, "com.ghostcoin.node.update.plist")); !os.IsNotExist(err) {
+		t.Fatalf("reinstall kept the daily launch agent: %v", err)
+	}
+	if !strings.Contains(strings.TrimPrefix(env.calls(t), calls), "launchctl bootout "+domain+"/com.ghostcoin.node.update") {
+		t.Fatal("reinstall did not unload the daily launch agent")
+	}
+
 	checkUpdateApplied(t, env, rs, key, script, release["geth"], fmt.Sprintf("launchctl kickstart -k %s/com.ghostcoin.node\n", domain))
+	if _, err := os.Stat(filepath.Join(agents, "com.ghostcoin.node.update.plist")); !os.IsNotExist(err) {
+		t.Fatal("manual update reinstalled the daily launch agent")
+	}
 	checkNoOpenSSL(t, env)
 }
 
@@ -2591,10 +2667,8 @@ func checkEnabledBeforeBootstrap(t *testing.T, calls, domain, agents, label stri
 	}
 }
 
-// TestInstallScriptLaunchdEnablesDisabledAgents installs on a Mac where both
-// launchd agents were disabled before, as stopping the node leaves them: the
-// stub launchd refuses to bootstrap a disabled agent, so the installer must
-// enable each one before it bootstraps it.
+// Only the node starts by default. After an explicit opt-in, the installer
+// must enable both agents before bootstrapping them.
 func TestInstallScriptLaunchdEnablesDisabledAgents(t *testing.T) {
 	release, geth := internalNetRelease(t)
 	verifier := builtVerifier(t)
@@ -2604,10 +2678,20 @@ func TestInstallScriptLaunchdEnablesDisabledAgents(t *testing.T) {
 	env := newInstallEnv(t, envOptions{darwin: true, stockMac: true})
 	env.disableAgent(t, "com.ghostcoin.node")
 	env.disableAgent(t, "com.ghostcoin.node.update")
-	installRunning(t, env, writeScript(t, key, sha256Hex(verifier)), rs, geth)
+	script := writeScript(t, key, sha256Hex(verifier))
+	installRunning(t, env, script, rs, geth)
 
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
 	agents := filepath.Join(env.home, "Library", "LaunchAgents")
+	if strings.Contains(env.calls(t), "com.ghostcoin.node.update") {
+		t.Fatal("default install touched the daily update agent")
+	}
+	if _, err := os.Stat(filepath.Join(agents, "com.ghostcoin.node.update.plist")); !os.IsNotExist(err) {
+		t.Fatal("default install created an update agent")
+	}
+	if out, err := env.run(t, script, rs, true, "GHOST_AUTO_UPDATE=1"); err != nil {
+		t.Fatalf("could not enable daily updates: %v %s", err, out)
+	}
 	calls := env.calls(t)
 	checkEnabledBeforeBootstrap(t, calls, domain, agents, "com.ghostcoin.node")
 	checkEnabledBeforeBootstrap(t, calls, domain, agents, "com.ghostcoin.node.update")

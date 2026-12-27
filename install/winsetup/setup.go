@@ -225,7 +225,7 @@ func newSetup(getenv func(string) string, self string, out io.Writer) (*setup, e
 		home:        filepath.Join(profile, homeDirName),
 		self:        self,
 		httpPort:    port,
-		autoUpdate:  getenv("GHOST_NO_UPDATE") != "1",
+		autoUpdate:  getenv("GHOST_AUTO_UPDATE") == "1" && getenv("GHOST_NO_UPDATE") != "1",
 		threads:     threads,
 		cpus:        runtime.NumCPU(),
 		dashboard:   getenv("GHOST_NO_DASHBOARD") != "1",

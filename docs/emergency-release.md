@@ -91,9 +91,14 @@ umask 077
 
 The checker writes only the exact bytes it verified. No downloaded shell
 code runs before approval. Never pipe a download directly into a shell.
-Pause legacy automatic updates before enrollment. A legacy host needs a
-higher build. Confirm the running executable and new receipt, then enable
-the new updater. An automatic update cannot enroll a missing authority.
+Existing machines keep their old schedules until the operator changes
+them. Pause the previous timer or launch agent before migration. Older
+updaters used the same request for scheduled and manual updates. This
+installer refuses that handoff. Run the independently verified installer
+once to migrate. A legacy host needs a higher build. Check the running
+executable and new receipt. An automatic update cannot enroll a missing
+authority.
+
 For seeds, provision the local checker and public pin as described in
 [the seed guide](../install/seed/README.md).
 
@@ -288,9 +293,17 @@ instructions for hosts where the update fails. Check adoption independently.
 
 ## Release signing is not chain authority
 
-Release signing is not chain authority. Network participants
-choose the consensus rules they run. Automatic updates can be disabled at
-installation with `GHOST_NO_UPDATE=1`.
+Release signing is not chain authority. Operators choose which release to
+run. New installations and reinstalls default to manual updates. Review
+the release notes, including any consensus changes, before running
+`~/.ghost-node/update` to install the latest verified release. To choose
+a specific version, authenticate its installer separately. A running node
+can keep its version after the approval expires, though incompatible rules
+may split the network.
+
+Only `GHOST_AUTO_UPDATE=1` at installation enables daily upgrades.
+`GHOST_NO_UPDATE=1` overrides that choice. Both paths enforce the same
+signature, expiry and downgrade checks.
 
 ## Optional additional review
 

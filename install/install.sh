@@ -22,10 +22,10 @@
 # that network it mines only while it has a peer. The config opens the node's
 # HTTP RPC on 127.0.0.1 only, for the Ghost web apps.
 #
-# It also installs ~/.ghost-node/update, which is this script run with
-# --update, and runs it daily (a systemd user timer, or a launchd agent with a
-# StartInterval) unless GHOST_NO_UPDATE=1 is set at install time. An update
-# first authenticates the new install.sh with its own pinned ghost-verify.
+# Run ~/.ghost-node/update to choose the latest signed release. Only an
+# explicit GHOST_AUTO_UPDATE=1 at install time schedules daily upgrades.
+# GHOST_NO_UPDATE=1 takes precedence. An update never enables a schedule.
+# It first authenticates the new install.sh with its own pinned ghost-verify.
 # Every numbered release needs current offline approval and the approved
 # release key's signature over exactly the same bytes. An update also
 # refuses a release whose build number (release_build, below) is below the
@@ -433,9 +433,8 @@ approve_running() {
 
 # run_newest authenticates the newest release's install.sh before handing
 # over to its own pins. Equal builds must preserve the installed body. The
-# newest install.sh, told by GHOST_NEWEST_INSTALLER=1 that it is the newest,
-# updates from its own release instead of looking further. This script exits
-# with its status.
+# new installer recognizes a handoff from a parent with opt-in scheduling.
+# It still authenticates its pinned release and rechecks the installed build.
 run_newest() {
 	newest_url=${newest_url%/}
 	case "$newest_url" in
@@ -461,7 +460,7 @@ run_newest() {
 	fi
 	say "the newest release's install.sh is signed by the release key"
 	n_status=0
-	GHOST_NEWEST_INSTALLER=1 sh "$work/install.sh" --update </dev/null || n_status=$?
+	GHOST_NEWEST_INSTALLER=2 sh "$work/install.sh" --update </dev/null || n_status=$?
 	exit "$n_status"
 }
 
@@ -966,6 +965,33 @@ WantedBy=default.target
 EOF
 }
 
+# A verified reinstall without opt-in also retires the old schedule. Do
+# this before replacing the updater so an old timer cannot run the new one.
+remove_update_schedule() {
+	case "$os" in
+	linux)
+		[ -f "$unit_dir/$update_service.timer" ] || return 0
+		systemctl --user disable --now "$update_service.timer" >/dev/null 2>&1 ||
+			die "could not disable $update_service.timer; retry from your systemd user session"
+		rm -f "$unit_dir/$update_service.timer" "$unit_dir/$update_service.service" ||
+			die "could not remove the $update_service user units"
+		;;
+	darwin)
+		update_plist="$agents/$update_label.plist"
+		[ -f "$update_plist" ] || return 0
+		# An agent switched off in the dashboard may already be unloaded.
+		# Only accept a missing job if launchd can still answer for this user.
+		if ! launchctl bootout "$domain/$update_label" >/dev/null 2>&1; then
+			if ! launchctl print-disabled "$domain" >/dev/null 2>&1 ||
+				launchctl print "$domain/$update_label" >/dev/null 2>&1; then
+				die "could not unload the $update_label agent; retry from your login session"
+			fi
+		fi
+		rm -f "$update_plist" || die "could not remove $update_plist"
+		;;
+	esac
+}
+
 start_linux() {
 	if systemd_user; then
 		mkdir -p "$unit_dir"
@@ -992,9 +1018,6 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOF
-		elif [ -f "$unit_dir/$update_service.timer" ]; then
-			systemctl --user disable --now "$update_service.timer" >/dev/null 2>&1 || :
-			rm -f "$unit_dir/$update_service.timer" "$unit_dir/$update_service.service"
 		fi
 		stop_background
 		systemctl --user daemon-reload || die "systemctl --user daemon-reload failed"
@@ -1124,9 +1147,6 @@ EOF
 		} >"$update_plist"
 		load_agent "$update_label" "$update_plist"
 		update_hint="daily, by the launchd agent $update_label"
-	elif [ -f "$update_plist" ]; then
-		launchctl bootout "$domain/$update_label" >/dev/null 2>&1 || :
-		rm -f "$update_plist"
 	fi
 	status_hint="launchctl print $domain/$label"
 	log_hint="tail -f $base/node.log"
@@ -1689,8 +1709,10 @@ main() {
 	https://*) ;;
 	*) die "GHOST_RELEASE_URL must be an https URL, not $release_url" ;;
 	esac
-	auto_update=1
-	[ "${GHOST_NO_UPDATE:-}" != 1 ] || auto_update=0
+	auto_update=0
+	if [ "${GHOST_AUTO_UPDATE:-}" = 1 ] && [ "${GHOST_NO_UPDATE:-}" != 1 ]; then
+		auto_update=1
+	fi
 	with_dash=1
 	[ "${GHOST_NO_DASHBOARD:-}" != 1 ] || with_dash=0
 	base="$HOME/.ghost-node"
@@ -1723,6 +1745,11 @@ main() {
 	domain="gui/$(id -u)"
 	update_hint=
 	restarted=0
+	# Older parents use the same invocation for a timer and a manual request.
+	# Do not interpret an old default timer as consent to install this build.
+	if [ "$mode" = update ] && [ "${GHOST_NEWEST_INSTALLER:-}" = 1 ]; then
+		refuse "the previous updater cannot confirm your update choice; run the independently verified installer once"
+	fi
 	if [ "$mode" = update ] && { [ ! -x "$geth" ] || [ ! -f "$config" ]; }; then
 		die "there is no Ghost node installed in $base to update; follow the verified installation instructions in docs/emergency-release.md"
 	fi
@@ -1734,7 +1761,7 @@ main() {
 	trap 'exit 1' HUP INT TERM
 
 	get_verifier
-	if [ "$mode" = update ] && [ "${GHOST_NEWEST_INSTALLER:-}" != 1 ]; then
+	if [ "$mode" = update ] && [ "${GHOST_NEWEST_INSTALLER:-}" != 2 ]; then
 		run_newest
 	fi
 	if [ "$mode" = update ]; then
@@ -1792,6 +1819,7 @@ activate_release() {
 		return 0
 	fi
 
+	[ "$auto_update" = 1 ] || remove_update_schedule
 	mkdir -p "$base/bin" "$data"
 	cp "$work/release/geth" "$geth.new"
 	chmod 700 "$geth.new"

@@ -607,20 +607,15 @@ func TestWinSetupCleanInstall(t *testing.T) {
 	}
 	e.requireRunning("geth")
 
-	// The daily update.
-	wantUpdate := winsvc.JoinCommandLine(filepath.Join(e.home, setupExeName), "--update", "--daily")
-	if got := e.runKey.values[updateValueName]; got != wantUpdate {
-		t.Errorf("the Run key runs %q for updates, not %q", got, wantUpdate)
-	}
-	if len(e.runKey.values) != 2 {
-		t.Errorf("the Run key holds %d values, not the node and the update: %v", len(e.runKey.values), e.runKey.values)
+	if len(e.runKey.values) != 1 {
+		t.Errorf("only the node should start at login by default: %v", e.runKey.values)
 	}
 
 	for _, want := range []string{
 		"the release signature is valid",
 		"your mining address: " + testAddress,
 		"check its status with: " + winsvc.JoinCommandLine(e.gethPath(), "service", "status", "--home", e.home),
-		"signed updates are checked daily at login",
+		"automatic updates are off",
 		"mining on 4 of the 8 logical CPU cores of this computer. To change the number of cores, set GHOST_MINE_THREADS and rerun the independently verified setup program.",
 	} {
 		if !strings.Contains(out, want) {
@@ -647,12 +642,37 @@ func TestWinSetupCleanInstall(t *testing.T) {
 	e.requireRunning("geth")
 }
 
+func TestWinSetupUpdateChoice(t *testing.T) {
+	rs := newReleaseServer(t)
+	signer := newSigner(t)
+	rs.publish(signer, gethArchive(t, "geth"))
+	e := newEnv(t, rs)
+	e.vars["GHOST_AUTO_UPDATE"] = "1"
+	out, err := e.run()
+	if err != nil || !strings.Contains(out, "signed updates are checked daily at login") {
+		t.Fatalf("could not enable daily updates: %v %s", err, out)
+	}
+	want := winsvc.JoinCommandLine(filepath.Join(e.home, setupExeName), "--update", "--daily")
+	if got := e.runKey.values[updateValueName]; got != want {
+		t.Fatalf("unexpected daily command %q", got)
+	}
+	delete(e.vars, "GHOST_AUTO_UPDATE")
+	if out, err := e.run(); err != nil {
+		t.Fatalf("reinstall: %v %s", err, out)
+	}
+	if _, ok := e.runKey.values[updateValueName]; ok {
+		t.Fatal("reinstall retained the previous daily schedule")
+	}
+	e.requireRunning("geth")
+}
+
 func TestWinSetupGenesisAndPort(t *testing.T) {
 	rs := newReleaseServer(t)
 	s := newSigner(t)
 	rs.publish(s, tarGz(t, tarEntry{name: "./" + gethExeName, body: "geth"}, tarEntry{name: "genesis.json", body: "{}"}))
 	e := newEnv(t, rs)
 	e.vars["GHOST_HTTP_PORT"] = "8645"
+	e.vars["GHOST_AUTO_UPDATE"] = "1"
 	e.vars["GHOST_NO_UPDATE"] = "1"
 
 	out, err := e.run()
@@ -1818,8 +1838,9 @@ func TestWindowsSignedSetupHandoff(t *testing.T) {
 			signer := newSigner(t)
 			e := installed(t, rs, signer)
 			key := e.runKey
-			if variant == "manual opt-out" {
-				if err := key.Delete(updateValueName); err != nil {
+			if variant != "manual opt-out" {
+				cmd := winsvc.JoinCommandLine(filepath.Join(e.home, setupExeName), "--update", "--daily")
+				if err := key.Set(updateValueName, cmd); err != nil {
 					t.Fatal(err)
 				}
 			}
